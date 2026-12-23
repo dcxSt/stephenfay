@@ -254,6 +254,83 @@
     const approach = (v, target, d) => v < target ? Math.min(target, v + d) : Math.max(target, v - d);
     const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 
+    // ------------------------------------------------------------------ wasm core
+    // Optional zero-dependency Rust/WASM acceleration for pixel carving, beam tracing,
+    // cascading rubble avalanches, cooling crater embers, particles, and Ether math.
+    let wasm = null, wasmPx32 = null, wasmEmber = null, wasmOutI32 = null, wasmOutF32 = null;
+    let wasmSeed = 0x13579bdf;
+    let wasmReady = (async () => {
+        if (typeof WebAssembly === 'undefined') return null;
+        try {
+            const res = await fetch('assets/destroy_core.wasm');
+            if (!res.ok) return null;
+            let inst;
+            try {
+                inst = (await WebAssembly.instantiateStreaming(res)).instance;
+            } catch (_) {
+                const buf = await (await fetch('assets/destroy_core.wasm')).arrayBuffer();
+                inst = (await WebAssembly.instantiate(buf)).instance;
+            }
+            wasm = inst.exports;
+            return wasm;
+        } catch (_) {
+            return null;
+        }
+    })();
+
+    function syncWasmPalette() {
+        if (!wasm) return;
+        for (let i = 1; i < palette.length; i++) {
+            const c = palette[i];
+            if (c) wasm.set_palette_entry(i, c[0] | 0, c[1] | 0, c[2] | 0);
+        }
+    }
+
+    function refreshWasmViews() {
+        if (!wasm) return;
+        const buf = wasm.memory.buffer;
+        const n = W * H;
+        const tiles = TW * Math.ceil(H / TILE);
+        alp = new Uint8Array(buf, wasm.ptr_alp(), n);
+        pal = new Uint8Array(buf, wasm.ptr_pal(), n);
+        shade = new Uint8Array(buf, wasm.ptr_shade(), n);
+        kind = new Uint8Array(buf, wasm.ptr_kind(), n);
+        wasmEmber = new Uint8Array(buf, wasm.ptr_ember(), n);
+        wasmPx32 = new Uint32Array(buf, wasm.ptr_px32(), n);
+        tileDirty = new Uint8Array(buf, wasm.ptr_tile_dirty(), tiles);
+        wasmOutI32 = new Int32Array(buf, wasm.ptr_out_i32(), 16);
+        wasmOutF32 = new Float32Array(buf, wasm.ptr_out_f32(), 16);
+    }
+
+    function bindWasmWorld(w, h) {
+        if (!wasm) return false;
+        wasm.init_world(w, h);
+        syncWasmPalette();
+        refreshWasmViews();
+        return true;
+    }
+
+    function syncWasmDirty() {
+        if (!wasm) return;
+        const len = wasm.len_dirty_tiles_out();
+        if (len > 0) {
+            const ids = new Uint32Array(wasm.memory.buffer, wasm.ptr_dirty_tiles_out(), len);
+            for (let i = 0; i < len; i++) dirtyTiles.add(ids[i]);
+            wasm.clear_dirty_tiles_out();
+        }
+        if (wasm.consume_dirty_rect()) {
+            const out = new Int32Array(wasm.memory.buffer, wasm.ptr_out_i32(), 4);
+            const x0 = clamp(out[0], 0, W - 1), y0 = clamp(out[1], 0, H - 1);
+            const x1 = clamp(out[2], 0, W - 1), y1 = clamp(out[3], 0, H - 1);
+            const src = new Uint32Array(wasm.memory.buffer, wasm.ptr_px32(), W * H);
+            for (let y = y0; y <= y1; y++) {
+                const off = y * W;
+                px32.set(src.subarray(off + x0, off + x1 + 1), off + x0);
+            }
+            markDirty(x0, y0, x1, y1);
+        }
+    }
+
     // ---------------------------------------------------------------- the world
 
     const colorCtx = document.createElement('canvas').getContext('2d');
@@ -289,6 +366,7 @@
         botColors = dark ? BOT_COLORS.dark : BOT_COLORS.light;
         keeperColors = dark ? KEEPER_COLORS.dark : KEEPER_COLORS.light;
         bgColor = `rgb(${r},${g},${b})`;
+        syncWasmPalette();
         buildSprites();
     }
 
@@ -380,10 +458,14 @@
         H = Math.min(H, Math.max(Math.ceil(window.innerHeight / 2), Math.ceil(lowest) + 40));
         const data = c.getImageData(0, 0, W, H).data;
         const n = W * H;
-        alp = new Uint8Array(n);
-        pal = new Uint8Array(n);
-        shade = new Uint8Array(n);
-        kind = new Uint8Array(n);
+        TW = Math.ceil(W / TILE);
+        if (!bindWasmWorld(W, H)) {
+            alp = new Uint8Array(n);
+            pal = new Uint8Array(n);
+            shade = new Uint8Array(n);
+            kind = new Uint8Array(n);
+            tileDirty = new Uint8Array(TW * Math.ceil(H / TILE));
+        }
         solidTotal = 0;
         solidRemoved = 0;
         for (let i = 0, q = 0; i < n; i++, q += 4) {
@@ -397,8 +479,6 @@
         // what the clankers repair back to
         origAlp = alp.slice();
         origPal = pal.slice();
-        TW = Math.ceil(W / TILE);
-        tileDirty = new Uint8Array(TW * Math.ceil(H / TILE));
         dirtyTiles = new Set();
         hadDamage = false;
 
@@ -415,14 +495,23 @@
         const a = alp[i];
         if (!a) {
             px32[i] = 0;
+            if (wasmPx32) { wasmPx32[i] = 0; wasmEmber[i] = 0; }
             return;
         }
         const [r, g, b] = mix(palette[pal[i]], shade[i]);
-        px32[i] = ((a << 24) | ((b | 0) << 16) | ((g | 0) << 8) | (r | 0)) >>> 0;
+        const v = ((a << 24) | ((b | 0) << 16) | ((g | 0) << 8) | (r | 0)) >>> 0;
+        px32[i] = v;
+        if (wasmPx32) { wasmPx32[i] = v; wasmEmber[i] = 0; }
     }
 
     function repaint() {
-        for (let i = 0; i < px32.length; i++) paintCell(i);
+        if (wasm && wasmPx32) {
+            wasm.repaint_all();
+            refreshWasmViews();
+            px32.set(wasmPx32);
+        } else {
+            for (let i = 0; i < px32.length; i++) paintCell(i);
+        }
         worldCtx.putImageData(worldImg, 0, 0);
         dirtyX0 = dirtyY0 = Infinity;
         dirtyX1 = dirtyY1 = -Infinity;
@@ -436,6 +525,7 @@
     }
 
     function flushWorld() {
+        if (wasm) syncWasmDirty();
         if (dirtyX1 < dirtyX0) return;
         if (scene === 'sky' && snowCaps && snowCaps.world === worldCanvas) updateSnowCaps(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
         worldCtx.putImageData(worldImg, 0, 0, dirtyX0, dirtyY0, dirtyX1 - dirtyX0 + 1, dirtyY1 - dirtyY0 + 1);
@@ -460,6 +550,10 @@
 
     // Topmost surface under his feet between rows `from` and `to`, or null
     function surfaceBetween(px, from, to) {
+        if (wasm) {
+            const r = wasm.surface_between(px, from | 0, to | 0, HALF_W, scene === 'site' ? 1 : 0);
+            return r < 0 ? null : r;
+        }
         from = Math.max(0, from);
         to = Math.min(H, to);
         const c0 = Math.max(0, Math.floor(px - HALF_W)), c1 = Math.min(W - 1, Math.floor(px + HALF_W));
@@ -474,6 +568,10 @@
     // that only come near his feet without touching the ground he's on (the
     // descenders of the line above, say) don't count, or he'd climb up through them.
     function groundUnder(px, py) {
+        if (wasm) {
+            const r = wasm.ground_under(px, py, HALF_W, STEP_UP, STEP_DOWN, scene === 'site' ? 1 : 0);
+            return r < 0 ? null : r;
+        }
         const y = Math.round(py);
         const c0 = Math.max(0, Math.floor(px - HALF_W)), c1 = Math.min(W - 1, Math.floor(px + HALF_W));
         let best = null;
@@ -497,6 +595,7 @@
     }
 
     function feetInSolid(px, py) {
+        if (wasm) return wasm.feet_in_solid(px, py, HALF_W) !== 0;
         const r = Math.floor(py);
         if (r >= H) return false;
         const c0 = Math.max(0, Math.floor(px - HALF_W)), c1 = Math.min(W - 1, Math.floor(px + HALF_W));
@@ -508,6 +607,11 @@
 
     // First solid point on the segment, or null
     function trace(x0, y0, x1, y1) {
+        if (wasm) {
+            if (!wasm.trace_ray(x0, y0, x1, y1, scene === 'site' ? 1 : 0)) return null;
+            const out = new Float32Array(wasm.memory.buffer, wasm.ptr_out_f32(), 2);
+            return { x: out[0], y: out[1] };
+        }
         const dx = x1 - x0, dy = y1 - y0;
         const n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
         for (let i = 0; i <= n; i++) {
@@ -520,6 +624,26 @@
     // Clear a disc of the world. Some of what was there flies off as debris,
     // either away from the centre (explosions) or back along (fx, fy) (bullets).
     function carve(cx, cy, r, o) {
+        if (wasm) {
+            wasmSeed = (wasmSeed * 1664525 + 1013904223) >>> 0;
+            const scorch = o.scorch || 0;
+            const hasDir = o.fx !== undefined ? 1 : 0;
+            const jagged = o.jagged !== undefined ? o.jagged : (scorch > 0 ? 0.24 : 0.12);
+            const hits = wasm.carve_disc(
+                cx, cy, r, scorch, o.debris || 0, o.speed || 0,
+                hasDir, o.fx || 0, o.fy || 0, jagged, wasmSeed, MAX_PARTICLES
+            );
+            refreshWasmViews();
+            const origRemoved = wasmOutI32[1];
+            if (origRemoved > 0) {
+                solidRemoved += origRemoved;
+                regen += origRemoved;
+                hadDamage = true;
+                if (scene === 'sky') turnEvil();
+            }
+            syncWasmDirty();
+            return hits;
+        }
         const scorch = o.scorch || 0, rr = r + scorch;
         const x0 = Math.max(0, Math.floor(cx - rr)), x1 = Math.min(W - 1, Math.ceil(cx + rr));
         const y0 = Math.max(0, Math.floor(cy - rr)), y1 = Math.min(H - 1, Math.ceil(cy + rr));
@@ -573,6 +697,12 @@
 
     // Debris that lands becomes rubble, sliding off piles like sand
     function settle(x, y, p, s) {
+        if (wasm) {
+            wasm.settle_one(x, y, p, s);
+            refreshWasmViews();
+            syncWasmDirty();
+            return;
+        }
         let cx = clamp(Math.floor(x), 0, W - 1), cy = clamp(Math.floor(y), 0, H - 1);
         for (let k = 0; k < 8 && cy > 0 && alp[cy * W + cx]; k++) cy--;
         if (alp[cy * W + cx]) return;
@@ -998,6 +1128,40 @@
     function rail(x, y, cos, sin, hole) {
         const max = Math.hypot(W, H);
         let len = 0, flyHit = false;
+        if (wasm) {
+            for (; len < max; len += 4) {
+                const px = x + cos * len, py = y + sin * len;
+                if (px < -hole || px > W + hole || py < -hole || py > H) break;
+                if (!flyHit) flyHit = hitFly(px, py, 10);
+                hitToggle(px, py);
+            }
+            const x1 = x + cos * len, y1 = y + sin * len;
+            wasmSeed = (wasmSeed * 1664525 + 1013904223) >>> 0;
+            wasm.carve_beam(x, y, x1, y1, hole, 0.22, 175, wasmSeed, MAX_PARTICLES);
+            refreshWasmViews();
+            const origRemoved = wasmOutI32[1];
+            if (origRemoved > 0) {
+                solidRemoved += origRemoved;
+                regen += origRemoved;
+                hadDamage = true;
+                if (scene === 'sky') turnEvil();
+            }
+            syncWasmDirty();
+            beams.push({ x0: x, y0: y, x1, y1, t: 0.3 });
+            for (const b of bots) if (!b.dead && segDist2(b.x, b.y - BOT_H / 2, x, y, x1, y1)[0] < 144) hurtBot(b, 99, cos * 200, -150);
+            for (const f of flies) if (!f.dead && segDist2(f.x, f.y, x, y, x1, y1)[0] < 81) killFly(f);
+            if (keeper && !keeper.dying && segDist2(keeper.x, keeper.y - 20, x, y, x1, y1)[0] < 225) hurtKeeper(10, cos * 200);
+            eachItem((it, line, ix, iy) => { if (segDist2(ix, iy, x, y, x1, y1)[0] < 100) destroyItem(it, line); });
+            if (scene === 'shell' && shell) {
+                for (const c of shell.cells) if (segDist2(c.x, c.y, x, y, x1, y1)[0] < 100) popCell(c);
+                for (const f of shell.foes) if (!f.dead && segDist2(f.x, f.y - 20, x, y, x1, y1)[0] < 196) hurtFoe(f, 99, cos * 200);
+                if (shell.tank) {
+                    const b = tankBody();
+                    if (segDist2(b.x, b.y, x, y, x1, y1)[0] < (TANK_R + 4) ** 2) hurtTank(20);
+                }
+            }
+            return;
+        }
         for (; len < max; len += 2) {
             const px = x + cos * len, py = y + sin * len;
             if (px < -hole || px > W + hole || py < -hole || py > H) break;
@@ -1084,6 +1248,7 @@
                 if (nd < R) n.fuse = Math.min(n.fuse, rand(0.08, 0.2));
             }
         }
+        if (wasm) wasm.blast_particles(x, y, reach);
         for (const q of parts) {
             if (q.type !== DEBRIS) continue;
             const qdx = q.x - x, qdy = q.y - y, qd = Math.hypot(qdx, qdy) || 1;
@@ -1207,6 +1372,11 @@
     }
 
     function updateParticles(dt) {
+        if (wasm && wasm.parts_len() > 0) {
+            const clinks = wasm.step_particles(dt, GRAVITY * gravScale(), wind, MAX_FALL, scene === 'site' ? 1 : 0);
+            refreshWasmViews();
+            if (clinks > 0) sfx('clink');
+        }
         for (let i = parts.length - 1; i >= 0; i--) {
             const q = parts[i];
             q.life -= dt;
@@ -2434,15 +2604,19 @@
         W = w;
         H = h;
         const n = W * H;
-        alp = new Uint8Array(n);
-        pal = new Uint8Array(n);
-        shade = new Uint8Array(n);
-        kind = new Uint8Array(n);
+        TW = Math.ceil(W / TILE);
+        if (!bindWasmWorld(W, H)) {
+            alp = new Uint8Array(n);
+            pal = new Uint8Array(n);
+            shade = new Uint8Array(n);
+            kind = new Uint8Array(n);
+            tileDirty = new Uint8Array(TW * Math.ceil(H / TILE));
+        } else {
+            wasm.parts_clear();
+        }
         origAlp = new Uint8Array(n);
         origPal = new Uint8Array(n);
         solidTotal = solidRemoved = 0;
-        TW = Math.ceil(W / TILE);
-        tileDirty = new Uint8Array(TW * Math.ceil(H / TILE));
         dirtyTiles = new Set();
         hadDamage = false;
         worldCanvas = document.createElement('canvas');
@@ -3209,11 +3383,22 @@
     }
 
     function saveScene() {
-        return { W, H, alp, pal, shade, kind, worldCanvas, worldCtx, worldImg, px32, solidTotal, solidRemoved, origAlp, origPal, tileDirty, dirtyTiles, TW, hadDamage, bots, bullets, rockets, nades, parts, beams, flashes, lasers, stack, botTimer };
+        const snap = a => (wasm && a ? a.slice() : a);
+        return { W, H, alp: snap(alp), pal: snap(pal), shade: snap(shade), kind: snap(kind), worldCanvas, worldCtx, worldImg, px32, solidTotal, solidRemoved, origAlp, origPal, tileDirty: snap(tileDirty), dirtyTiles, TW, hadDamage, bots, bullets, rockets, nades, parts, beams, flashes, lasers, stack, botTimer };
     }
 
     function loadScene(st) {
+        const savedAlp = st.alp, savedPal = st.pal, savedShade = st.shade, savedKind = st.kind, savedTile = st.tileDirty;
         ({ W, H, alp, pal, shade, kind, worldCanvas, worldCtx, worldImg, px32, solidTotal, solidRemoved, origAlp, origPal, tileDirty, dirtyTiles, TW, hadDamage, bots, bullets, rockets, nades, parts, beams, flashes, lasers, stack, botTimer } = st);
+        if (wasm && bindWasmWorld(W, H)) {
+            if (savedAlp) alp.set(savedAlp);
+            if (savedPal) pal.set(savedPal);
+            if (savedShade) shade.set(savedShade);
+            if (savedKind) kind.set(savedKind);
+            if (savedTile) tileDirty.set(savedTile);
+            wasm.parts_clear();
+            wasm.scan_active_rubble();
+        }
         repaint();
     }
 
@@ -7457,6 +7642,56 @@
     }
 
     function drawParticles() {
+        if (wasm) {
+            const n = wasm.parts_len();
+            if (n > 0) {
+                const buf = wasm.memory.buffer;
+                const pt = new Uint8Array(buf, wasm.ptr_p_type(), n);
+                const px = new Float32Array(buf, wasm.ptr_p_x(), n);
+                const py = new Float32Array(buf, wasm.ptr_p_y(), n);
+                const pl = new Float32Array(buf, wasm.ptr_p_life(), n);
+                const pm = new Float32Array(buf, wasm.ptr_p_max(), n);
+                const ps = new Float32Array(buf, wasm.ptr_p_size(), n);
+                const pp = new Uint8Array(buf, wasm.ptr_p_pal(), n);
+                const psh = new Uint8Array(buf, wasm.ptr_p_shade(), n);
+                const pc = new Uint32Array(buf, wasm.ptr_p_color(), n);
+                let lastStyle = '';
+                for (let i = 0; i < n; i++) {
+                    const t = pt[i], x = px[i], y = py[i];
+                    if (t === DEBRIS) {
+                        const style = cellColor(pp[i], psh[i]);
+                        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+                        ctx.fillRect(x | 0, y | 0, 2, 2);
+                    } else if (t === SPARK) {
+                        const col = pc[i];
+                        const style = col ? '#' + col.toString(16).padStart(6, '0') : '#ffd24a';
+                        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+                        ctx.fillRect(x, y, 1.5, 1.5);
+                    } else if (t === SHELL) {
+                        ctx.globalAlpha = Math.min(1, pl[i] * 3);
+                        const col = pc[i];
+                        const style = col ? '#' + col.toString(16).padStart(6, '0') : '#d4a93a';
+                        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+                        const sz = ps[i] || 2;
+                        ctx.fillRect(x, y, sz, sz === 2 ? 2 : 1);
+                        ctx.globalAlpha = 1;
+                    } else if (t === SMOKE) {
+                        const f = pl[i] / (pm[i] || 1), sz = ps[i];
+                        ctx.globalAlpha = 0.45 * f;
+                        if (lastStyle !== '#8a8a8a') { ctx.fillStyle = '#8a8a8a'; lastStyle = '#8a8a8a'; }
+                        ctx.fillRect(x - sz * 0.5, y - sz * 0.5, sz, sz);
+                        ctx.globalAlpha = 1;
+                    } else {
+                        const f = pl[i] / (pm[i] || 1), sz = (ps[i] || 4) * (0.5 + f * 0.5);
+                        ctx.globalAlpha = Math.min(1, f * 1.5);
+                        const style = f > 0.7 ? '#fff3b0' : f > 0.4 ? '#ff9a2a' : '#d0412b';
+                        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+                        ctx.fillRect(x - sz * 0.5, y - sz * 0.5, sz, sz);
+                        ctx.globalAlpha = 1;
+                    }
+                }
+            }
+        }
         for (const q of parts) {
             if (q.type === DEBRIS) {
                 ctx.fillStyle = cellColor(q.pal, q.shade);
@@ -7769,6 +8004,11 @@
         if (scene === 'net' && net && !birth) updateEtherView(dt);
         scrollX = scene === 'net' && net ? net.sx : scene !== 'site' ? 0 : window.scrollX;
         scrollY = scene === 'net' && net ? net.sy : scene !== 'site' ? 0 : window.scrollY;
+        if (wasm && scene !== 'net' && !birth && !dialog) {
+            const cool = Math.max(1, Math.round(dt * 120));
+            wasm.step_world_effects(cool, coarsePointer ? 160 : 280, scene === 'site' ? 1 : 0);
+            refreshWasmViews();
+        }
         flushWorld();
         render();
         updatePct();
@@ -7954,6 +8194,7 @@
         if (document.fonts && document.fonts.status !== 'loaded') {
             await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 300))]).catch(() => {});
         }
+        await Promise.race([wasmReady, new Promise(r => setTimeout(r, 250))]).catch(() => {});
         if (token !== startToken) return;   // Esc was pressed while we waited
         starting = false;
 
@@ -8085,6 +8326,8 @@
         person.style.top = 'auto';
 
         alp = pal = shade = kind = px32 = worldImg = worldCtx = worldCanvas = null;
+        wasmPx32 = wasmEmber = null;
+        if (wasm) { wasm.parts_clear(); wasm.clear_active_effects(); }
         origAlp = origPal = tileDirty = null;
         dirtyTiles = new Set();
         bots = [];
@@ -8408,8 +8651,9 @@
     window.destroyGame = {
         start,
         stop: holster,
+        get wasmActive() { return !!wasm; },
         // for poking at from the console
         get pickups() { return pickups.map(p => ({ x: Math.round(p.x), y: Math.round(p.y), w: p.w })); },
-        get state() { return active ? { guy: { ...guy }, weapon: WEAPONS[weapon].name, W, H, solidTotal, solidRemoved, particles: parts.length, bots: bots.map(o => ({ x: o.x, y: o.y, hp: o.hp })), flies: flies.map(f => ({ x: f.x, y: f.y })), dirtyTiles: dirtyTiles.size, scrapped, swatted, deaths, fly: { alive: bigFly.alive, hp: bigFly.hp, max: bigFly.max, stage: bigFly.stage }, keeper: keeper && { x: keeper.x, y: keeper.y, hp: keeper.hp, dying: keeper.dying }, stack: stack ? stack.members.length : 0, modes: bots.map(o => o.mode), scene, evil: robotsEvil, portal, lines: sky ? sky.lines.map(l => ({ alive: l.alive, health: +l.health.toFixed(2) })) : null, lasers: lasers.length, globs: globs.length, jetpack: hasJetpack, weather: weather[scene] && { pool: +weather[scene].pool.toFixed(1), raining: weather[scene].raining, drops: weather[scene].drops.length }, cells: shell && shell.cells.length, residues: shell && shell.residues } : null; },
+        get state() { return active ? { wasm: !!wasm, guy: { ...guy }, weapon: WEAPONS[weapon].name, W, H, solidTotal, solidRemoved, particles: parts.length + (wasm ? wasm.parts_len() : 0), bots: bots.map(o => ({ x: o.x, y: o.y, hp: o.hp })), flies: flies.map(f => ({ x: f.x, y: f.y })), dirtyTiles: dirtyTiles.size, scrapped, swatted, deaths, fly: { alive: bigFly.alive, hp: bigFly.hp, max: bigFly.max, stage: bigFly.stage }, keeper: keeper && { x: keeper.x, y: keeper.y, hp: keeper.hp, dying: keeper.dying }, stack: stack ? stack.members.length : 0, modes: bots.map(o => o.mode), scene, evil: robotsEvil, portal, lines: sky ? sky.lines.map(l => ({ alive: l.alive, health: +l.health.toFixed(2) })) : null, lasers: lasers.length, globs: globs.length, jetpack: hasJetpack, weather: weather[scene] && { pool: +weather[scene].pool.toFixed(1), raining: weather[scene].raining, drops: weather[scene].drops.length }, cells: shell && shell.cells.length, residues: shell && shell.residues } : null; },
     };
 })();
