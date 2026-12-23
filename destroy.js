@@ -189,7 +189,7 @@
     let guy = null;
     let weapon = 0, cooldown = 0, nadeCooldown = 0, firing = false, shotQueued = false, muzzleFlash = 0, shakeAmt = 0, deployT = 0;
     let camo = false, camoE = 1, camoReveal = 0, lastSeenX = 0, lastSeenY = 0;
-    let bullets = [], rockets = [], nades = [], parts = [], beams = [], flashes = [];
+    let bullets = [], rockets = [], nades = [], parts = [], beams = [], flashes = [], chunks = [];
     let scrollX = 0, scrollY = 0, fly = null, flyRect = null, toggle = null, toggleRect = null, toggleCd = 0;
     let origAlp = null, origPal = null, tileDirty = null, dirtyTiles = new Set(), TW = 0, hadDamage = false;
     let bots = [], flies = [], clock = 0, botTimer = 3, lastSay = -10, scrapped = 0, swatted = 0;
@@ -1185,10 +1185,118 @@
         }
     }
 
+    const MAX_CHUNKS = coarsePointer ? 24 : 48;
+
+    function spawnChunks(cx, cy, R, speed, maxCount) {
+        if (!wasm || chunks.length >= MAX_CHUNKS || R < 10) return;
+        wasmSeed = (wasmSeed * 1664525 + 1013904223) >>> 0;
+        const cap = Math.min(maxCount, MAX_CHUNKS - chunks.length);
+        const count = wasm.extract_chunks(cx, cy, R, speed, cap, wasmSeed);
+        if (!count) return;
+        refreshWasmViews();
+        const buf = wasm.memory.buffer;
+        const meta = new Float32Array(buf, wasm.ptr_chunk_meta(), count * 6);
+        const pix = new Uint32Array(buf, wasm.ptr_chunk_pixels(), count * 36);
+        let removed = 0;
+        for (let i = 0; i < count; i++) {
+            const c = document.createElement('canvas');
+            c.width = 6;
+            c.height = 6;
+            const g = c.getContext('2d');
+            const img = g.createImageData(6, 6);
+            new Uint32Array(img.data.buffer).set(pix.subarray(i * 36, (i + 1) * 36));
+            g.putImageData(img, 0, 0);
+            const m = i * 6;
+            removed += meta[m + 5] | 0;
+            chunks.push({
+                x: meta[m], y: meta[m + 1],
+                vx: meta[m + 2], vy: meta[m + 3],
+                rot: rand(0, Math.PI * 2), vrot: meta[m + 4],
+                life: rand(1.6, 2.8), bounces: 0,
+                img: c,
+            });
+        }
+        if (removed > 0) {
+            solidRemoved += removed;
+            regen += removed;
+            hadDamage = true;
+            if (scene === 'sky') turnEvil();
+        }
+        syncWasmDirty();
+    }
+
+    function shatterChunk(ch) {
+        for (let k = 0; k < 4; k++) {
+            if (wasm) {
+                wasm.spawn_particle(
+                    DEBRIS, ch.x + rand(-2, 2), ch.y + rand(-2, 2),
+                    ch.vx * 0.3 + rand(-90, 90), -rand(40, 140),
+                    4, 4, 2, 1, 2, 0
+                );
+            } else if (parts.length < MAX_PARTICLES) {
+                parts.push({ type: DEBRIS, x: ch.x, y: ch.y, vx: ch.vx * 0.3 + rand(-90, 90), vy: -rand(40, 140), life: 4, pal: 1, shade: 2 });
+            }
+        }
+        dust(ch.x, ch.y, 2);
+    }
+
+    function updateChunks(dt) {
+        for (let i = chunks.length - 1; i >= 0; i--) {
+            const ch = chunks[i];
+            ch.life -= dt;
+            if (ch.life <= 0 || ch.x < -20 || ch.x > W + 20 || ch.y > H + 30) {
+                chunks.splice(i, 1);
+                continue;
+            }
+            ch.vy = Math.min(ch.vy + GRAVITY * gravScale() * dt, MAX_FALL);
+            const nx = ch.x + ch.vx * dt, ny = ch.y + ch.vy * dt;
+            ch.rot += ch.vrot * dt;
+            if (ch.life > 1.7 && Math.random() < 0.25 && parts.length < MAX_PARTICLES) {
+                parts.push({ type: SMOKE, x: ch.x, y: ch.y, vx: rand(-12, 12), vy: rand(-20, -5), life: 0.35, max: 0.35, size: rand(2, 4) });
+            }
+            const hit = trace(ch.x, ch.y, nx, ny);
+            if (hit) {
+                const spd = Math.hypot(ch.vx, ch.vy);
+                if (ch.bounces >= 2 || spd > 420) {
+                    shatterChunk(ch);
+                    chunks.splice(i, 1);
+                    continue;
+                }
+                ch.bounces++;
+                if (spd > 130) sfx('clink');
+                ch.x = hit.x - Math.sign(ch.vx || 1);
+                ch.y = hit.y - Math.sign(ch.vy || 1);
+                if (ch.vy > 0) ch.vy = -ch.vy * 0.38;
+                else ch.vy = Math.abs(ch.vy) * 0.25;
+                ch.vx *= 0.55;
+                ch.vrot = -ch.vrot * 0.6;
+            } else {
+                ch.x = nx;
+                ch.y = ny;
+            }
+        }
+    }
+
+    function drawChunks() {
+        for (const ch of chunks) {
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, ch.life * 2);
+            ctx.translate(ch.x, ch.y);
+            ctx.rotate(ch.rot);
+            ctx.drawImage(ch.img, -3, -3);
+            ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+    }
+
     // (`sparing`: whatever fired it, which it doesn't hurt; `light`: leaves the text alone)
     function explode(x, y, R, harmless, sparing, light) {
-        if (!light) carve(x, y, R, { debris: 0.18, speed: 420, scorch: 6 });
-        flashes.push({ x, y, r: R, t: 0, life: 0.18 }, { x, y, r: R, t: 0, life: 0.3, ring: true });
+        if (!light) {
+            spawnChunks(x, y, R, 380, Math.min(10, Math.max(3, Math.round(R / 5))));
+            carve(x, y, R, { debris: 0.18, speed: 420, scorch: 6 });
+        }
+        flashes.push({ x, y, r: R, t: 0, life: 0.18 }, { x, y, r: R, t: 0, life: 0.32, ring: true });
+        if (R >= 26) flashes.push({ x, y, r: R * 0.7, t: 0, life: 0.44, ring: true, secondary: true });
         for (let i = 0; i < 28 && parts.length < MAX_PARTICLES; i++) {
             const a = rand(0, Math.PI * 2), v = rand(40, 220);
             parts.push({ type: FIRE, x: x + rand(-R, R) * 0.4, y: y + rand(-R, R) * 0.4, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, life: rand(0.5, 1), max: 1, size: rand(R * 0.2, R * 0.4) });
@@ -1248,6 +1356,15 @@
                 if (nd < R) n.fuse = Math.min(n.fuse, rand(0.08, 0.2));
             }
         }
+        for (const ch of chunks) {
+            const cdx = ch.x - x, cdy = ch.y - y, cd = Math.hypot(cdx, cdy) || 1;
+            if (cd < reach) {
+                const f = 1 - cd / reach;
+                ch.vx += cdx / cd * f * 520;
+                ch.vy += cdy / cd * f * 520 - 120 * f;
+                ch.vrot += rand(-10, 10) * f;
+            }
+        }
         if (wasm) wasm.blast_particles(x, y, reach);
         for (const q of parts) {
             if (q.type !== DEBRIS) continue;
@@ -1297,10 +1414,14 @@
             if (hit) {
                 impact(hit.x, hit.y, b.vx, b.vy, b.hole);
                 if (b.pierce-- > 0) {
-                    // punch through and keep going from the far side of the hole
-                    const v = Math.hypot(b.vx, b.vy);
-                    b.x = hit.x + b.vx / v * b.hole;
-                    b.y = hit.y + b.vy / v * b.hole;
+                    // punch through and spray exit spall out the far side of the letter
+                    const v = Math.hypot(b.vx, b.vy) || 1;
+                    const ux = b.vx / v, uy = b.vy / v;
+                    b.x = hit.x + ux * b.hole;
+                    b.y = hit.y + uy * b.hole;
+                    for (let k = 0; k < 2 && parts.length < MAX_PARTICLES; k++) {
+                        parts.push({ type: SPARK, x: b.x, y: b.y, vx: ux * rand(90, 220) + rand(-40, 40), vy: uy * rand(90, 220) + rand(-40, 40), life: rand(0.06, 0.14) });
+                    }
                     continue;
                 }
                 bullets.splice(i, 1);
@@ -2632,6 +2753,7 @@
         parts = [];
         beams = [];
         flashes = [];
+        chunks = [];
         lasers = [];
         stack = null;
     }
@@ -7607,6 +7729,7 @@
             ctx.setTransform(dpr, 0, 0, dpr, (ox - scrollX) * dpr, (oy - scrollY) * dpr);
         }
         drawParticles();
+        drawChunks();
         drawNades();
         drawRockets();
         drawBots();
@@ -7895,13 +8018,13 @@
     function drawFlashes() {
         for (const f of flashes) {
             const k = f.t / f.life;
-            ctx.globalAlpha = 1 - k;
+            ctx.globalAlpha = (1 - k) * (f.secondary ? 0.55 : 1);
             if (f.ring) {
                 // shockwave
-                ctx.strokeStyle = '#ffe26b';
-                ctx.lineWidth = 3 * (1 - k);
+                ctx.strokeStyle = f.secondary ? '#ff9a2a' : '#ffe26b';
+                ctx.lineWidth = (f.secondary ? 2 : 3.2) * (1 - k);
                 ctx.beginPath();
-                ctx.arc(f.x, f.y, f.r * (0.5 + 2.2 * k), 0, Math.PI * 2);
+                ctx.arc(f.x, f.y, f.r * (f.secondary ? 0.6 + 2.8 * k : 0.5 + 2.2 * k), 0, Math.PI * 2);
                 ctx.stroke();
                 continue;
             }
@@ -7958,6 +8081,7 @@
         updateRobots(dt);
         healGuy();
         updateParticles(dt);
+        updateChunks(dt);
         for (let i = beams.length - 1; i >= 0; i--) if ((beams[i].t -= dt) <= 0) beams.splice(i, 1);
         for (let i = flashes.length - 1; i >= 0; i--) if ((flashes[i].t += dt) >= flashes[i].life) flashes.splice(i, 1);
         shakeAmt *= Math.exp(-dt * 10);
@@ -8223,6 +8347,7 @@
         parts = [];
         beams = [];
         flashes = [];
+        chunks = [];
         firing = false;
         cooldown = nadeCooldown = shakeAmt = deployT = 0;
         camo = false;
@@ -8341,6 +8466,7 @@
         parts = [];
         beams = [];
         flashes = [];
+        chunks = [];
         window.destroyMode = false;
         renderHud();
     }
