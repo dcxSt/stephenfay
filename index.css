@@ -1105,8 +1105,9 @@ html.destroying #pixelated-person {
     animation: ds-blink 1s steps(2) infinite;
 }
 
+#destroy-stream .ds-next,
 #destroy-stream .ds-x {
-    padding: 0 2px;
+    padding: 0 3px;
     border: none;
     background: none;
     color: #9ad7ff;
@@ -1115,6 +1116,7 @@ html.destroying #pixelated-person {
     pointer-events: auto;
 }
 
+#destroy-stream .ds-next:hover,
 #destroy-stream .ds-x:hover {
     color: #ffffff;
 }
@@ -1227,5 +1229,10 @@ html.destroy-away #fly-image {
 #destroy-hud.dh-ether { background: rgba(4, 12, 24, 0.86); color: #a9c9cc; border: 1px solid #89b9bd33; border-radius: 14px; padding: 14px 16px; box-shadow: 0 8px 40px #0003; }
 #destroy-hud.dh-ether button { color: inherit; }
 #destroy-hud .ether-title { color: #e1f6ec; letter-spacing: 2px; margin-bottom: 10px; }
-#destroy-hud .ether-title span { color: #79999f; font-size: 9px; letter-spacing: 0; }
-#destroy-hud.dh-ether .dh-pct { margin-bottom: 8px; color: #79999f; }
+#destroy-hud .ether-title span { color: #95b8be; font-size: 9px; letter-spacing: 0; }
+#destroy-hud .ether-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+#destroy-hud .ether-filter { flex: 1; min-width: 0; min-height: 28px; padding: 3px 8px; border: 1px solid #6c929866; border-radius: 12px; background: rgba(12, 26, 40, 0.92); color: #d8f2ee; font: inherit; font-size: 11px; cursor: pointer; }
+#destroy-hud .ether-filter:focus-visible { outline: 2px solid #e1f6ec; outline-offset: 2px; }
+#destroy-hud .ether-tools button { border: 1px solid #6c929866; border-radius: 12px; padding: 4px 9px; min-height: 28px; color: #d8f2ee; background: rgba(35, 70, 74, 0.45); white-space: nowrap; }
+#destroy-hud .ether-tools button:hover { background: rgba(45, 226, 230, 0.22); border-color: #a1d7cc; color: #ffffff; }
+#destroy-hud.dh-ether .dh-pct { margin-bottom: 8px; color: #95b8be; }

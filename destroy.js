@@ -6131,17 +6131,21 @@
     const TFL = 'https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/';
     const ETHER_COLORS = ['#ff9f1c', '#7bd389', '#2de2e6', '#f6e05e', '#ff6b9a', '#9ad7ff', '#c3f73a', '#ffb3c6', '#b18cff', '#ff4d6d', '#d8fff8', '#ffd6a5'];
     const ZOOM_MAX = 3, LEAF_GAP = 22;
-    // if the list won't load: London, and a couple of streams
+    // if the list won't load: verified London TfL, San Francisco Caltrans HLS, and Twitch
     const ETHER_FALLBACK = { groups: [
         { n: 'london streets', kids: [{ n: '', kids: [
-            { k: 'surf', id: 'all', n: 'cam roulette', t: 'somewhere in London', by: 'every TfL jam cam, a clip at a time' },
-            { k: 'tfl', id: '00001.07450', n: 'Piccadilly Circus', t: 'Piccadilly Circus, London', by: 'TfL jam cam' },
-            { k: 'tfl', id: '00001.06502', n: 'Trafalgar Square', t: 'Trafalgar Square, London', by: 'TfL jam cam' },
-            { k: 'tfl', id: '00001.03500', n: 'Tower Bridge', t: 'Tower Bridge, London', by: 'TfL jam cam' },
-            { k: 'tfl', id: '00001.06501', n: 'Parliament Square', t: 'Parliament Square, London', by: 'TfL jam cam' },
+            { k: 'surf', id: 'all', n: 'cam roulette', t: 'somewhere in London', by: 'every TfL jam cam, a clip at a time', ll: [51.507, -0.128], pl: 'London' },
+            { k: 'tfl', id: '00001.07450', n: 'Piccadilly Circus', t: 'Piccadilly Circus, London', by: 'TfL jam cam', ll: [51.51, -0.135], pl: 'London' },
+            { k: 'tfl', id: '00001.06502', n: 'Trafalgar Square', t: 'Trafalgar Square, London', by: 'TfL jam cam', ll: [51.508, -0.128], pl: 'London' },
+            { k: 'tfl', id: '00001.03500', n: 'Tower Bridge', t: 'Tower Bridge, London', by: 'TfL jam cam', ll: [51.505, -0.075], pl: 'London' },
+            { k: 'tfl', id: '00001.06501', n: 'Parliament Square', t: 'Parliament Square, London', by: 'TfL jam cam', ll: [51.501, -0.127], pl: 'London' },
+        ] }] },
+        { n: 'four cities', kids: [{ n: 'san francisco', kids: [
+            { k: 'hls', id: 'https://wzmedia.dot.ca.gov/D4/N280_at_6th.stream/playlist.m3u8', n: 'I-280', t: 'I-280 : 6th Street Offramp, San Francisco', by: 'Caltrans D04 live cam', ll: [37.771, -122.397], pl: 'San Francisco, California' },
+            { k: 'hls', id: 'https://wzmedia.dot.ca.gov/D4/E80_at_JCT_101.stream/playlist.m3u8', n: 'I-80', t: 'I-80 : US-101, San Francisco', by: 'Caltrans D04 live cam', ll: [37.77, -122.406], pl: 'San Francisco, California' },
         ] }] },
         { n: 'streams', kids: [{ n: 'twitch', kids: [
-            { k: 'tw', id: 'lofigirl', n: 'lofi girl', t: 'lofi girl', by: 'twitch.tv/lofigirl' },
+            { k: 'tw', id: 'lofigirl', n: 'lofi girl', t: 'lofi girl', by: 'twitch.tv/lofigirl', ll: [48.857, 2.352], pl: 'Paris' },
             { k: 'tw', id: 'lofi_loungee', n: 'lofi lounge', t: 'lofi lounge', by: 'twitch.tv/lofi_loungee' },
         ] }] },
     ] };
@@ -6328,7 +6332,7 @@
         closeStream();
         allocWorld(document.documentElement.clientWidth, sceneHeight());
         repaint();
-        const me = net = { tree: null, space: 'earth', blend: 0, z: 0.2, zTo: 0.2, zMin: 0.02, cx: 0, cy: 0, sx: 0, sy: 0, anchor: null, sel: null, zap: null, near: null, sparks: [], pulses: [], firing: [], feel: null, grow: 0, armed: false, flash: 0, picked: false };
+        const me = net = { tree: null, space: 'earth', filter: 'all', glide: null, blend: 0, z: 0.2, zTo: 0.2, zMin: 0.02, cx: 0, cy: 0, sx: 0, sy: 0, anchor: null, sel: null, zap: null, near: null, sparks: [], pulses: [], firing: [], feel: null, grow: 0, armed: false, flash: 0, picked: false };
         guy.x = guy.y = 0;
         guy.vx = guy.vy = 0;
         guy.grounded = false;
@@ -6392,6 +6396,7 @@
         prepareEtherProjection();
         me.grow = 0;
         me.cacheKey = me.lastKey = '';
+        renderHud();
     }
 
     function leaveEther(to) {
@@ -6594,6 +6599,43 @@
         }
     }
 
+    function etherFilterMatch(leaf) {
+        return !net || !net.filter || net.filter === 'all' || leaf.cat === net.filter;
+    }
+
+    function setEtherFilter(cat) {
+        if (!net || !net.tree) return;
+        net.filter = cat || 'all';
+        if (net.sel && !etherFilterMatch(net.sel)) unplugCam();
+        updatePct();
+    }
+
+    function jumpRandomCam() {
+        if (!net || !net.tree) return;
+        const all = net.tree.leaves.filter(l => etherFilterMatch(l) && l !== net.sel);
+        const pool = net.space === 'earth' ? all.filter(l => l.cam.ll) : all;
+        const choices = pool.length ? pool : all;
+        if (!choices.length) return;
+        const leaf = pick(choices);
+        net.grow = 1;
+        // Center traveller smoothly near the chosen cam so the globe rotates to face it
+        const tx = leaf.x, ty = (net.space === 'earth' && !leaf.cam.ll) ? guy.y : leaf.y;
+        const S = net.tree.S;
+        const dx = etherWrap(tx - guy.x, 2 * S), dy = ty - guy.y;
+        if (Math.hypot(dx, dy) > S * 0.45) {
+            // Long cross-continent jump: warp close enough so the star is front-and-center, then glide in
+            guy.x = etherWrap(tx - Math.sign(dx || 1) * 34, 2 * S);
+            guy.y = clamp(ty - Math.sign(dy || 1) * 18, -net.tree.yExt, net.tree.yExt);
+        }
+        guy.vx = guy.vy = 0;
+        net.glide = { x: tx, y: ty };
+        net.cx = guy.x;
+        net.cy = guy.y;
+        prepareEtherProjection();
+        selectCam(leaf);
+        updatePct();
+    }
+
     function updateEtherView(dt) {
         net.z += (net.zTo - net.z) * Math.min(1, dt * 9);
         const target = net.space === 'semantic' ? 1 : 0;
@@ -6601,6 +6643,18 @@
             net.blend += (target - net.blend) * (reducedMotion ? 1 : Math.min(1, dt * 3));
             if (Math.abs(net.blend - target) < 0.0001) net.blend = target;
             layoutEther();
+        }
+        if (net.glide) {
+            if (keys.left || keys.right || keys.up || keys.down) {
+                net.glide = null;
+            } else {
+                const S = net.tree ? net.tree.S : 600;
+                const dx = etherWrap(net.glide.x - guy.x, 2 * S), dy = net.glide.y - guy.y;
+                const k = reducedMotion ? 1 : Math.min(1, dt * 7);
+                guy.x = etherWrap(guy.x + dx * k, 2 * S);
+                guy.y += dy * k;
+                if (Math.hypot(dx, dy) < 2) net.glide = null;
+            }
         }
         net.anchor = null;
         net.cx = guy.x;
@@ -6625,7 +6679,7 @@
         if (best || !cams) return best;
         bd = reach * reach;
         for (const leaf of t.leaves) {
-            if (leaf.r > etherGrown()) continue;
+            if (leaf.r > etherGrown() || !etherFilterMatch(leaf)) continue;
             const p = etherNode(leaf), d = etherHitDistance(p, px, py);
             if (p.visibility > 0.3 && d < bd) {
                 bd = d;
@@ -6920,19 +6974,24 @@
         closeStream();
         const c = leaf.cam, el = document.createElement('div');
         el.id = 'destroy-stream';
-        el.innerHTML = '<div class="ds-bar"><span class="ds-rec"></span><span class="ds-live">LIVE</span><b></b><i></i><button class="ds-x" aria-label="unplug">&times;</button></div>' +
+        el.innerHTML = '<div class="ds-bar"><span class="ds-rec"></span><span class="ds-live">LIVE</span><b></b><i></i><button class="ds-next" aria-label="next signal" title="next live cam [r]">&raquo;</button><button class="ds-x" aria-label="unplug">&times;</button></div>' +
             '<div class="ds-media"><div class="ds-static">tuning in&hellip;</div></div><div class="ds-note"></div>';
+        el.querySelector('.ds-next').addEventListener('click', e => {
+            e.stopPropagation();
+            if (net) jumpRandomCam();
+        });
         el.querySelector('.ds-x').addEventListener('click', e => {
             e.stopPropagation();
             if (net) unplugCam();
         });
         const title = el.querySelector('b');
         title.textContent = c.t;
-        el.querySelector('.ds-note').textContent = `${c.by} \u00b7 ${leaf.cat}`;
+        const place = c.pl ? `${c.pl} \u00b7 ` : '';
+        el.querySelector('.ds-note').textContent = `${place}${c.by} \u00b7 ${leaf.cat}`;
         const media = el.querySelector('.ds-media'), staticEl = el.querySelector('.ds-static');
         let feed = null;
         const lost = () => {
-            staticEl.textContent = 'no signal';
+            staticEl.textContent = 'no signal \u2014 click \u00bb for next';
             if (feed) feed.style.visibility = 'hidden';
         };
         if (c.k === 'tw' || c.k === 'yt') {
@@ -7072,7 +7131,7 @@
             // it grows out of the cam
             if (opening) el.style.transformOrigin = `${Math.round(s.x - r.x)}px ${Math.round(s.y - r.y)}px`;
         }
-        const time = stream.london ? localTime('Europe/London').time : '';
+        const time = localTimeForCam(stream.leaf.cam);
         if (time !== stream.time) {
             stream.time = time;
             el.querySelector('i').textContent = time;
@@ -7086,6 +7145,47 @@
         } catch (_) {
             return { time: d.toISOString().slice(11, 16) + ' UTC' };
         }
+    }
+
+    const CAM_TZ_RULES = [
+        [/london|uk|england|scotland|cornwall|edinburgh|dublin|ireland|lisbon|portugal/i, 'Europe/London'],
+        [/california|san francisco|los angeles|san diego|seattle|vancouver|las vegas|tahoe/i, 'America/Los_Angeles'],
+        [/new york|toronto|montr[eé]al|qu[eé]bec|boston|miami|washington|philadelphia|key west|niagara/i, 'America/New_York'],
+        [/chicago|austin|new orleans|nashville|mexico city|cdmx|canc[uú]n|costa rica/i, 'America/Chicago'],
+        [/denver|yellowstone|jackson hole|grand canyon/i, 'America/Denver'],
+        [/hawaii|waikiki|honolulu|kilauea/i, 'Pacific/Honolulu'],
+        [/paris|belgi|brussel|bruges|brugge|amsterdam|berlin|munich|rome|venice|milan|florence|naples|madrid|barcelona|prague|vienna|warsaw|krak[oó]w|budapest|zurich|stockholm|oslo|copenhagen|norway|alps|dolomites/i, 'Europe/Paris'],
+        [/athens|greece|istanbul|turkey|helsinki|finland|bucharest|bra[sș]ov|sofia|tallinn|riga|vilnius/i, 'Europe/Athens'],
+        [/reykjavik|iceland/i, 'Atlantic/Reykjavik'],
+        [/tokyo|osaka|kyoto|sapporo|fukuoka|yokohama|shibuya|shinjuku|fuji|japan/i, 'Asia/Tokyo'],
+        [/seoul|busan|korea/i, 'Asia/Seoul'],
+        [/taipei|taiwan|hong kong|singapore|manila|kuala lumpur|bali/i, 'Asia/Singapore'],
+        [/bangkok|chiang mai|vietnam|hanoi|saigon|da nang/i, 'Asia/Bangkok'],
+        [/dubai|uae/i, 'Asia/Dubai'],
+        [/sydney|melbourne|australia/i, 'Australia/Sydney'],
+        [/auckland|new zealand/i, 'Pacific/Auckland'],
+        [/rio|s[aã]o paulo|florian[oó]polis|brazil|buenos aires|argentina|montevideo/i, 'America/Sao_Paulo'],
+        [/santiago|valpara[ií]so|chile/i, 'America/Santiago'],
+        [/cape town|durban|south africa|namibia|etosha/i, 'Africa/Johannesburg'],
+        [/kenya|tanzania|zanzibar|amboseli|mara/i, 'Africa/Nairobi'],
+    ];
+
+    function localTimeForCam(c) {
+        if (!c) return '';
+        if (c.k === 'tfl' || c.k === 'surf') return localTime('Europe/London').time;
+        if (c.k === 'hls') return localTime('America/Los_Angeles').time;
+        const hint = `${c.pl || ''} ${c.t || ''}`;
+        for (const [rx, tz] of CAM_TZ_RULES) {
+            if (rx.test(hint)) return localTime(tz).time;
+        }
+        if (Array.isArray(c.ll) && c.ll.length === 2) {
+            const offsetHrs = Math.round(c.ll[1] / 15);
+            const d = new Date(Date.now() + offsetHrs * 3600000);
+            const hh = String(d.getUTCHours()).padStart(2, '0');
+            const mm = String(d.getUTCMinutes()).padStart(2, '0');
+            return `${hh}:${mm}`;
+        }
+        return '';
     }
 
     // ----- drawing it
@@ -7316,6 +7416,7 @@
         }
         const grown = etherGrown();
         const starR = clamp(net.z * 2, coarsePointer ? 0.65 : 1.2, 3);
+        const filtering = net.filter && net.filter !== 'all';
         if (useWasm && t.leaves.length > 0) {
             const n = t.leaves.length;
             const inXY = new Float32Array(wasm.memory.buffer, wasm.ptr_ether_in_xy(), n * 2);
@@ -7332,13 +7433,16 @@
                 if (l.r > grown) continue;
                 const o = i * 4, vis = out[o + 2];
                 if (vis < 0.04) continue;
+                const hit = !filtering || l.cat === net.filter;
+                const alphaMul = hit ? 1 : 0.14;
+                const rMul = filtering && hit ? 1.25 : 1;
                 const q = { x: out[o], y: out[o + 1], visibility: vis };
                 ctx.fillStyle = l.color;
-                for (const p of etherCopies(q, starR * 4.5)) {
-                    ctx.globalAlpha = 0.055 * vis;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5, 0, Math.PI * 2); ctx.fill();
-                    ctx.globalAlpha = 0.8 * vis;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR, 0, Math.PI * 2); ctx.fill();
+                for (const p of etherCopies(q, starR * 4.5 * rMul)) {
+                    ctx.globalAlpha = 0.055 * vis * alphaMul;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5 * rMul, 0, Math.PI * 2); ctx.fill();
+                    ctx.globalAlpha = 0.8 * vis * alphaMul;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * rMul, 0, Math.PI * 2); ctx.fill();
                 }
             }
         } else {
@@ -7346,12 +7450,15 @@
                 if (l.r > grown) continue;
                 const q = etherNode(l);
                 if (q.visibility < 0.04) continue;
+                const hit = !filtering || l.cat === net.filter;
+                const alphaMul = hit ? 1 : 0.14;
+                const rMul = filtering && hit ? 1.25 : 1;
                 ctx.fillStyle = l.color;
-                for (const p of etherCopies(q, starR * 4.5)) {
-                    ctx.globalAlpha = 0.055 * q.visibility;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5, 0, Math.PI * 2); ctx.fill();
-                    ctx.globalAlpha = 0.8 * q.visibility;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR, 0, Math.PI * 2); ctx.fill();
+                for (const p of etherCopies(q, starR * 4.5 * rMul)) {
+                    ctx.globalAlpha = 0.055 * q.visibility * alphaMul;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5 * rMul, 0, Math.PI * 2); ctx.fill();
+                    ctx.globalAlpha = 0.8 * q.visibility * alphaMul;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * rMul, 0, Math.PI * 2); ctx.fill();
                 }
             }
         }
@@ -8478,12 +8585,19 @@
             else if (act === 'mute') toggleMute();
             else if (act === 'help') toggleHelp();
             else if (act === 'space' && b.getAttribute('aria-pressed') !== 'true') toggleEtherSpace();
+            else if (act === 'random') jumpRandomCam();
             else if (act === 'bots') toggleBots();
             else if (act === 'taunt') taunt();
             else if (act === 'menu') {
                 menuOpen = !menuOpen;
                 renderHud();
             }
+        });
+        hud.addEventListener('change', e => {
+            const sel = e.target.closest('.ether-filter');
+            if (!sel) return;
+            setEtherFilter(sel.value);
+            sel.blur();
         });
     }
 
@@ -8510,7 +8624,7 @@
             ? `stick: move &middot; JUMP: jump, flip, glide<br>FIRE aims itself, or tap to shoot<br>${merged ? 'CAMO: invisible' : 'BOMB: grenade'} &middot; SWAP: next gun<br>push into an edge to climb`
             : `wasd: move &middot; space: jump, flip, glide<br>click: shoot &middot; ${merged ? 'right-click: camo' : 'right-click: grenade'}<br>q: next gun &middot; s: drop &middot; t: taunt<br>run into an edge to climb`;
         const jetHelp = hasJetpack ? `<br>${coarsePointer ? 'hold JET' : 'hold space'}: jetpack` : '';
-        const netHelp = coarsePointer ? 'stick: fly &middot; pinch: zoom<br>tap a cam to plug in' : 'wasd: fly &middot; scroll: zoom<br>click a cam to plug in &middot; v: change space';
+        const netHelp = coarsePointer ? 'stick: fly &middot; pinch: zoom<br>tap a cam to plug in &middot; random: jump' : 'wasd: fly &middot; scroll: zoom<br>click a cam to plug in &middot; v: space &middot; r: random cam';
         const helpText = scene === 'net' ? netHelp : help + jetHelp;
         const key = k => coarsePointer ? '' : `[${k}] `;
         if (pad) {
@@ -8539,12 +8653,22 @@
             (helpOn ? `<div class="dh-help">${helpText}</div>` + (botsOn ? `<div class="dh-kills"></div>` : '') : '') +
             `<div><button data-act="fix">${key('esc')}fix website</button> &middot; <button data-act="help">${key('h')}${helpOn ? 'less' : 'controls'}</button></div>` +
             `<div><button data-act="mute"></button> &middot; <button data-act="bots">${key('b')}robots ${botsOn ? 'on' : 'off'}</button></div>`;
-        if (scene === 'net' && net) hud.innerHTML =
-            `<div class="ether-title">THE ETHER <span> / living atlas</span></div>` +
-            `<div class="ether-space" role="group" aria-label="Camera layout"><button data-act="space" aria-pressed="${net.space === 'earth'}">${net.space === 'earth' ? '◉' : '○'} earth</button><span>↔</span><button data-act="space" aria-pressed="${net.space === 'semantic'}">${net.space === 'semantic' ? '◉' : '○'} semantic</button></div>` +
-            `<div class="dh-pct"></div>` +
-            (helpOn ? `<div class="dh-help">${netHelp}</div>` : '') +
-            `<div><button data-act="fix">${key('esc')}home</button> · <button data-act="help">${helpOn ? 'less' : 'controls'}</button> · <button data-act="mute"></button></div>`;
+        if (scene === 'net' && net) {
+            const catCounts = new Map();
+            if (net.tree) for (const l of net.tree.leaves) catCounts.set(l.cat, (catCounts.get(l.cat) || 0) + 1);
+            const totalCams = net.tree ? net.tree.leaves.length : 0;
+            const opts = [`<option value="all"${net.filter === 'all' ? ' selected' : ''}>all feeds${totalCams ? ` (${totalCams})` : ''}</option>`]
+                .concat([...catCounts.entries()].sort((a, b) => b[1] - a[1]).map(([cat, count]) =>
+                    `<option value="${cat.replace(/"/g, '&quot;')}"${net.filter === cat ? ' selected' : ''}>${cat} (${count})</option>`
+                )).join('');
+            hud.innerHTML =
+                `<div class="ether-title">THE ETHER <span> / living atlas</span></div>` +
+                `<div class="ether-space" role="group" aria-label="Camera layout"><button data-act="space" aria-pressed="${net.space === 'earth'}">${net.space === 'earth' ? '◉' : '○'} earth</button><span>↔</span><button data-act="space" aria-pressed="${net.space === 'semantic'}">${net.space === 'semantic' ? '◉' : '○'} semantic</button></div>` +
+                `<div class="ether-tools"><select class="ether-filter" aria-label="Filter cameras">${opts}</select><button data-act="random" title="jump to random live cam [r]">${key('r')}random</button></div>` +
+                `<div class="dh-pct"></div>` +
+                (helpOn ? `<div class="dh-help">${netHelp}</div>` : '') +
+                `<div><button data-act="fix">${key('esc')}home</button> · <button data-act="help">${helpOn ? 'less' : 'controls'}</button> · <button data-act="mute"></button></div>`;
+        }
         pctEl = hud.querySelector('.dh-pct');
         killsEl = hud.querySelector('.dh-kills');
         hpFill = hud.querySelector('.dh-fill');
@@ -8595,7 +8719,13 @@
         if (scene === 'site' && shown === shownPct) return;
         shownPct = shown;
         if (scene === 'net') {
-            const text = !net || !net.tree ? 'the ether: connecting\u2026' : net.sel ? `plugged into: ${net.sel.cam.t}` : `the ether: ${net.tree.leaves.length} live cams on real places`;
+            let text;
+            if (!net || !net.tree) text = 'the ether: connecting\u2026';
+            else if (net.sel) text = `plugged into: ${net.sel.cam.t}`;
+            else if (net.filter && net.filter !== 'all') {
+                const n = net.tree.leaves.reduce((s, l) => s + (l.cat === net.filter ? 1 : 0), 0);
+                text = `the ether: ${n} live ${net.filter} cams`;
+            } else text = `the ether: ${net.tree.leaves.length} live cams on real places`;
             if (pctEl.textContent !== text) pctEl.textContent = text;
             return;
         }
@@ -8863,7 +8993,7 @@
 
     // ------------------------------------------------------------------- input
 
-    const isUi = t => t && t.closest && t.closest('button, a, #destroy-hud, #destroy-pad, #destroy-stick, #destroy-dialog, .ds-x, #virtual-joystick, #action-buttons, #lightbox-modal');
+    const isUi = t => t && t.closest && t.closest('button, a, select, #destroy-hud, #destroy-pad, #destroy-stick, #destroy-dialog, .ds-x, .ds-next, #virtual-joystick, #action-buttons, #lightbox-modal');
 
     document.addEventListener('keydown', e => {
         if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -8897,6 +9027,7 @@
         }
         if (scene === 'net' && net) {
             if (e.code === 'KeyV' && !e.repeat) { toggleEtherSpace(); e.preventDefault(); return; }
+            if (e.code === 'KeyR' && !e.repeat) { jumpRandomCam(); e.preventDefault(); return; }
             const zoom = { KeyZ: 1.6, Equal: 1.6, NumpadAdd: 1.6, KeyX: 1 / 1.6, Minus: 1 / 1.6, NumpadSubtract: 1 / 1.6 }[e.code];
             if (zoom) {
                 zoomEther(zoom, pointer.has && !coarsePointer ? pointer.x : undefined, pointer.has && !coarsePointer ? pointer.y : undefined);
@@ -9102,9 +9233,10 @@
     window.destroyGame = {
         start,
         stop: holster,
+        enterEther: () => { if (active) enterNet(); },
         get wasmActive() { return !!wasm; },
         // for poking at from the console
         get pickups() { return pickups.map(p => ({ x: Math.round(p.x), y: Math.round(p.y), w: p.w })); },
-        get state() { return active ? { wasm: !!wasm, guy: { ...guy }, weapon: WEAPONS[weapon].name, W, H, solidTotal, solidRemoved, particles: parts.length + (wasm ? wasm.parts_len() : 0), bots: bots.map(o => ({ x: o.x, y: o.y, hp: o.hp })), flies: flies.map(f => ({ x: f.x, y: f.y })), dirtyTiles: dirtyTiles.size, scrapped, swatted, deaths, fly: { alive: bigFly.alive, hp: bigFly.hp, max: bigFly.max, stage: bigFly.stage }, keeper: keeper && { x: keeper.x, y: keeper.y, hp: keeper.hp, dying: keeper.dying }, stack: stack ? stack.members.length : 0, modes: bots.map(o => o.mode), scene, evil: robotsEvil, portal, lines: sky ? sky.lines.map(l => ({ alive: l.alive, health: +l.health.toFixed(2) })) : null, lasers: lasers.length, globs: globs.length, jetpack: hasJetpack, weather: weather[scene] && { pool: +weather[scene].pool.toFixed(1), raining: weather[scene].raining, drops: weather[scene].drops.length }, cells: shell && shell.cells.length, residues: shell && shell.residues } : null; },
+        get state() { return active ? { wasm: !!wasm, guy: { ...guy }, weapon: WEAPONS[weapon].name, W, H, solidTotal, solidRemoved, chunks: chunks.length, particles: parts.length + (wasm ? wasm.parts_len() : 0), bots: bots.map(o => ({ x: o.x, y: o.y, hp: o.hp })), flies: flies.map(f => ({ x: f.x, y: f.y })), dirtyTiles: dirtyTiles.size, scrapped, swatted, deaths, fly: { alive: bigFly.alive, hp: bigFly.hp, max: bigFly.max, stage: bigFly.stage }, keeper: keeper && { x: keeper.x, y: keeper.y, hp: keeper.hp, dying: keeper.dying }, stack: stack ? stack.members.length : 0, modes: bots.map(o => o.mode), scene, evil: robotsEvil, portal, lines: sky ? sky.lines.map(l => ({ alive: l.alive, health: +l.health.toFixed(2) })) : null, lasers: lasers.length, globs: globs.length, jetpack: hasJetpack, weather: weather[scene] && { pool: +weather[scene].pool.toFixed(1), raining: weather[scene].raining, drops: weather[scene].drops.length }, cells: shell && shell.cells.length, residues: shell && shell.residues } : null; },
     };
 })();
