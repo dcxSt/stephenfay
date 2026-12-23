@@ -1272,8 +1272,8 @@
             ch.vy = Math.min(ch.vy + GRAVITY * gravScale() * dt, MAX_FALL);
             const nx = ch.x + ch.vx * dt, ny = ch.y + ch.vy * dt;
             ch.rot += ch.vrot * dt;
-            if (ch.life > 1.7 && Math.random() < 0.25 && parts.length < MAX_PARTICLES) {
-                parts.push({ type: SMOKE, x: ch.x, y: ch.y, vx: rand(-12, 12), vy: rand(-20, -5), life: 0.35, max: 0.35, size: rand(2, 4) });
+            if (ch.life > 1.7 && Math.random() < 0.25) {
+                emitPart(SMOKE, ch.x, ch.y, rand(-12, 12), rand(-20, -5), 0.35, 0.35, rand(2, 4));
             }
             const hit = trace(ch.x, ch.y, nx, ny);
             if (hit) {
@@ -1318,12 +1318,12 @@
         }
         flashes.push({ x, y, r: R, t: 0, life: 0.18 }, { x, y, r: R, t: 0, life: 0.32, ring: true });
         if (R >= 26) flashes.push({ x, y, r: R * 0.7, t: 0, life: 0.44, ring: true, secondary: true });
-        for (let i = 0; i < 28 && parts.length < MAX_PARTICLES; i++) {
+        for (let i = 0; i < 28; i++) {
             const a = rand(0, Math.PI * 2), v = rand(40, 220);
-            parts.push({ type: FIRE, x: x + rand(-R, R) * 0.4, y: y + rand(-R, R) * 0.4, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, life: rand(0.5, 1), max: 1, size: rand(R * 0.2, R * 0.4) });
+            emitPart(FIRE, x + rand(-R, R) * 0.4, y + rand(-R, R) * 0.4, Math.cos(a) * v, Math.sin(a) * v - 60, rand(0.5, 1), 1, rand(R * 0.2, R * 0.4));
         }
-        for (let i = 0; i < 12 && parts.length < MAX_PARTICLES; i++) {
-            parts.push({ type: SMOKE, x: x + rand(-R, R) * 0.5, y: y + rand(-R, R) * 0.5, vx: rand(-40, 40), vy: rand(-60, -10), life: rand(0.8, 1.6), max: 1.6, size: rand(4, 10) });
+        for (let i = 0; i < 12; i++) {
+            emitPart(SMOKE, x + rand(-R, R) * 0.5, y + rand(-R, R) * 0.5, rand(-40, 40), rand(-60, -10), rand(0.8, 1.6), 1.6, rand(4, 10));
         }
         addShake(Math.min(14, R / 3));
         sfx('boom');
@@ -1401,14 +1401,14 @@
     function impact(x, y, vx, vy, hole) {
         const v = Math.hypot(vx, vy) || 1;
         carve(x, y, hole, { debris: 0.6, speed: 170, fx: -vx / v, fy: -vy / v });
-        for (let i = 0; i < 4 && parts.length < MAX_PARTICLES; i++) {
-            parts.push({ type: SPARK, x, y, vx: -vx / v * rand(60, 200) + rand(-80, 80), vy: -vy / v * rand(60, 200) + rand(-80, 80), life: rand(0.08, 0.2) });
+        for (let i = 0; i < 4; i++) {
+            emitPart(SPARK, x, y, -vx / v * rand(60, 200) + rand(-80, 80), -vy / v * rand(60, 200) + rand(-80, 80), rand(0.08, 0.2), 0.2, 1.5);
         }
     }
 
     function dust(x, y, count) {
-        for (let i = 0; i < count && parts.length < MAX_PARTICLES; i++) {
-            parts.push({ type: SMOKE, x: x + rand(-8, 8), y: y - 1, vx: rand(-50, 50), vy: rand(-30, -5), life: rand(0.3, 0.5), max: 0.5, size: rand(2, 4) });
+        for (let i = 0; i < count; i++) {
+            emitPart(SMOKE, x + rand(-8, 8), y - 1, rand(-50, 50), rand(-30, -5), rand(0.3, 0.5), 0.5, rand(2, 4));
         }
     }
 
@@ -1427,8 +1427,8 @@
             if (foe) {
                 damageEnemy(foe, 1, b.vx, b.vy);
                 const hx = b.x + (ex - b.x) * foe.t, hy = b.y + (ey - b.y) * foe.t;
-                for (let k = 0; k < 3 && parts.length < MAX_PARTICLES; k++) {
-                    parts.push({ type: SPARK, x: hx, y: hy, vx: rand(-120, 120), vy: rand(-120, 60), life: rand(0.08, 0.2) });
+                for (let k = 0; k < 3; k++) {
+                    emitPart(SPARK, hx, hy, rand(-120, 120), rand(-120, 60), rand(0.08, 0.2), 0.2, 1.5);
                 }
                 bullets.splice(i, 1);
                 continue;
@@ -1441,8 +1441,8 @@
                     const ux = b.vx / v, uy = b.vy / v;
                     b.x = hit.x + ux * b.hole;
                     b.y = hit.y + uy * b.hole;
-                    for (let k = 0; k < 2 && parts.length < MAX_PARTICLES; k++) {
-                        parts.push({ type: SPARK, x: b.x, y: b.y, vx: ux * rand(90, 220) + rand(-40, 40), vy: uy * rand(90, 220) + rand(-40, 40), life: rand(0.06, 0.14) });
+                    for (let k = 0; k < 2; k++) {
+                        emitPart(SPARK, b.x, b.y, ux * rand(90, 220) + rand(-40, 40), uy * rand(90, 220) + rand(-40, 40), rand(0.06, 0.14), 0.14, 1.5);
                     }
                     continue;
                 }
@@ -1460,8 +1460,8 @@
             const r = rockets[i];
             const nx = r.x + r.vx * dt, ny = r.y + r.vy * dt;
             r.life -= dt;
-            if (Math.random() < 0.6 && parts.length < MAX_PARTICLES) {
-                parts.push({ type: SMOKE, x: r.x, y: r.y, vx: rand(-15, 15), vy: rand(-25, 5), life: rand(0.3, 0.6), max: 0.6, size: rand(2, 4) });
+            if (Math.random() < 0.6) {
+                emitPart(SMOKE, r.x, r.y, rand(-15, 15), rand(-25, 5), rand(0.3, 0.6), 0.6, rand(2, 4));
             }
             const hit = trace(r.x, r.y, nx, ny);
             const ex = hit ? hit.x : nx, ey = hit ? hit.y : ny;
@@ -1503,20 +1503,42 @@
                 if (nx < 2 || nx > W - 2 || solidAt(Math.floor(nx), Math.floor(n.y))) {
                     if (Math.abs(n.vx) > 60) {
                         sfx('clink');
-                        if (parts.length < MAX_PARTICLES) parts.push({ type: SPARK, x: n.x, y: n.y, vx: -n.vx * 0.3 + rand(-40, 40), vy: rand(-80, -20), life: 0.14, color: '#ffd24a' });
+                        emitPart(SPARK, n.x, n.y, -n.vx * 0.3 + rand(-40, 40), rand(-80, -20), 0.14, 0.14, 1.5, '#ffd24a');
                     }
                     n.vx = -n.vx * 0.45;
                 } else n.x = nx;
                 if (solidAt(Math.floor(n.x), Math.floor(ny))) {
                     if (n.vy > 120) {
                         sfx('clink');
-                        if (parts.length < MAX_PARTICLES) parts.push({ type: SPARK, x: n.x, y: n.y, vx: rand(-60, 60), vy: -rand(40, 110), life: 0.14, color: '#ffd24a' });
+                        emitPart(SPARK, n.x, n.y, rand(-60, 60), -rand(40, 110), 0.14, 0.14, 1.5, '#ffd24a');
                     }
                     if (n.vy > 0) n.vx *= 0.75;
                     n.vy = Math.abs(n.vy) < 60 ? 0 : -n.vy * 0.4;
                 } else n.y = ny;
             }
             n.spin += n.vx * dt * 0.15;
+        }
+    }
+
+    function parseHexColor(col) {
+        if (!col || col[0] !== '#') return 0;
+        if (col.length === 7) return parseInt(col.slice(1), 16) || 0;
+        if (col.length === 4) {
+            const r = parseInt(col[1], 16), g = parseInt(col[2], 16), b = parseInt(col[3], 16);
+            return ((r * 17) << 16) | ((g * 17) << 8) | (b * 17);
+        }
+        return 0;
+    }
+
+    function emitPart(type, x, y, vx, vy, life, max = life, size = 2, color = '') {
+        if (wasm && type !== SPLAT) {
+            if (wasm.parts_len() < MAX_PARTICLES) {
+                wasm.spawn_particle(type, x, y, vx, vy, life, max || life, size, 0, 0, parseHexColor(color));
+            }
+            return;
+        }
+        if (parts.length < MAX_PARTICLES) {
+            parts.push({ type, x, y, vx, vy, life, max: max || life, size, bounces: 0, color: color || undefined });
         }
     }
 
@@ -6242,9 +6264,30 @@
             { exit: 'site', label: 'home', x: portrait ? -S * 0.36 : 0, y: portrait ? 0 : -S * 0.36 },
             { exit: 'shell', label: 'unplug', x: portrait ? S * 0.36 : 0, y: portrait ? 0 : S * 0.36 },
         ];
-        return { R: Math.max(xExt, yExt) + 40, xExt, yExt, S, portrait, leaves, edges, labels, exits, land, density: buildEtherDensity(leaves, S),
+        const landXY = new Float32Array(land.length * 2);
+        for (let i = 0; i < land.length; i++) {
+            landXY[i * 2] = land[i].x;
+            landXY[i * 2 + 1] = land[i].y;
+        }
+        const tree = { R: Math.max(xExt, yExt) + 40, xExt, yExt, S, portrait, leaves, edges, labels, exits, land, landXY, density: buildEtherDensity(leaves, S),
             periodX: Math.max(...leaves.map(l => l.semantic.x)) - Math.min(...leaves.map(l => l.semantic.x)) + LEAF_GAP,
-            periodY: Math.max(...leaves.map(l => l.semantic.y)) - Math.min(...leaves.map(l => l.semantic.y)) + LEAF_GAP };
+            periodY: Math.max(...leaves.map(l => l.semantic.y)) - Math.min(...leaves.map(l => l.semantic.y)) + LEAF_GAP,
+            wasmSynced: false };
+        syncWasmEther(tree);
+        return tree;
+    }
+
+    function syncWasmEther(tree) {
+        if (!wasm || !tree || !tree.density) return false;
+        const d = tree.density;
+        const ptr = wasm.ether_alloc_density(d.w, d.h);
+        const cap = Math.max(tree.land.length, tree.leaves.length, 256);
+        wasm.ether_alloc_batch(cap);
+        refreshWasmViews();
+        new Float32Array(wasm.memory.buffer, ptr, d.field.length).set(d.field);
+        tree.wasmSynced = true;
+        tree.wasmCap = cap;
+        return true;
     }
 
     // A dendrite from one neuron to another: the straight line between them split in
@@ -7120,14 +7163,21 @@
         const body = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.05, cx, cy, r * 1.08);
         body.addColorStop(0, '#193641'); body.addColorStop(0.58, '#101d2e'); body.addColorStop(1, '#070913');
         // Follow the silhouette of the density-warped sphere, including its bulges.
-        const rim = new Float32Array(96).fill(r * 0.97);
         const S = net.tree.S;
-        for (let lat = -87; lat <= 87; lat += 6) for (let lon = -180; lon < 180; lon += 6) {
-            const q = earthScreen(lon / 180 * S, -lat / 180 * S);
-            if (q.depth < -0.025) continue;
-            const dx = q.x - cx, dy = q.y - cy, a = (Math.atan2(dy, dx) + Math.PI * 2) % (Math.PI * 2);
-            const k = Math.floor(a / (Math.PI * 2) * rim.length);
-            rim[k] = Math.max(rim[k], Math.hypot(dx, dy));
+        let rim;
+        if (wasm && (net.tree.wasmSynced || syncWasmEther(net.tree))) {
+            const p = net.projection;
+            wasm.ether_compute_globe_rim(S, net.cx, p.lon, p.sin, p.cos, r, vw, vh);
+            rim = new Float32Array(wasm.memory.buffer, wasm.ptr_ether_rim(), 96);
+        } else {
+            rim = new Float32Array(96).fill(r * 0.97);
+            for (let lat = -87; lat <= 87; lat += 6) for (let lon = -180; lon < 180; lon += 6) {
+                const q = earthScreen(lon / 180 * S, -lat / 180 * S);
+                if (q.depth < -0.025) continue;
+                const dx = q.x - cx, dy = q.y - cy, a = (Math.atan2(dy, dx) + Math.PI * 2) % (Math.PI * 2);
+                const k = Math.floor(a / (Math.PI * 2) * rim.length);
+                rim[k] = Math.max(rim[k], Math.hypot(dx, dy));
+            }
         }
         ctx.beginPath();
         for (let k = 0; k <= rim.length; k++) {
@@ -7188,8 +7238,22 @@
         ctx.stroke();
     }
 
+    function etherBatchProject(count, vw, vh) {
+        const t = net.tree, p = net.projection;
+        const p0 = p.portals && p.portals[0] ? p.portals[0] : { x: 0, y: 0, visibility: 0 };
+        const p1 = p.portals && p.portals[1] ? p.portals[1] : { x: 0, y: 0, visibility: 0 };
+        wasm.ether_project_batch(
+            count, net.blend, t.S, net.cx, net.cy,
+            p.lon, p.sin, p.cos, p.radius, p.zoom,
+            t.periodX, t.periodY, vw, vh,
+            p0.x, p0.y, p0.visibility, p1.x, p1.y, p1.visibility
+        );
+        return new Float32Array(wasm.memory.buffer, wasm.ptr_ether_out_xyvd(), count * 4);
+    }
+
     function drawEtherStill(vw, vh) {
         const t = net.tree, m = net.blend, S = t.S;
+        const useWasm = !!(wasm && (t.wasmSynced || syncWasmEther(t)));
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const earth = (1 - m) * Math.min(1, net.grow * 2);
         if (earth > 0.005) {
@@ -7208,15 +7272,32 @@
                 etherLine(pts);
             }
             ctx.fillStyle = '#8cbfba';
-            ctx.globalAlpha = earth * 0.48;
-            for (const p of t.land) {
-                const q = etherScreen(p.x, p.y);
-                if (q.visibility < 0.04) continue;
-                ctx.globalAlpha = earth * q.visibility * (0.32 + Math.max(0, q.depth || 0) * 0.34);
-                const r = clamp(net.z * S / 480, coarsePointer ? 0.35 : 0.6, 1.9);
-                ctx.beginPath();
-                ctx.arc(q.x, q.y, r, 0, Math.PI * 2);
-                ctx.fill();
+            const r = clamp(net.z * S / 480, coarsePointer ? 0.35 : 0.6, 1.9);
+            if (useWasm && t.land.length > 0) {
+                const n = t.land.length;
+                new Float32Array(wasm.memory.buffer, wasm.ptr_ether_in_xy(), n * 2).set(t.landXY);
+                new Uint8Array(wasm.memory.buffer, wasm.ptr_ether_in_orb(), n).fill(0);
+                const out = etherBatchProject(n, vw, vh);
+                const rectMode = r <= 1.25;
+                const d = r * 2;
+                for (let i = 0; i < n; i++) {
+                    const o = i * 4, vis = out[o + 2];
+                    if (vis < 0.04) continue;
+                    const qx = out[o], qy = out[o + 1], depth = out[o + 3];
+                    ctx.globalAlpha = earth * vis * (0.32 + (depth > 0 ? depth : 0) * 0.34);
+                    if (rectMode) ctx.fillRect(qx - r, qy - r, d, d);
+                    else { ctx.beginPath(); ctx.arc(qx, qy, r, 0, Math.PI * 2); ctx.fill(); }
+                }
+            } else {
+                ctx.globalAlpha = earth * 0.48;
+                for (const p of t.land) {
+                    const q = etherScreen(p.x, p.y);
+                    if (q.visibility < 0.04) continue;
+                    ctx.globalAlpha = earth * q.visibility * (0.32 + Math.max(0, q.depth || 0) * 0.34);
+                    ctx.beginPath();
+                    ctx.arc(q.x, q.y, r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
             }
         }
         // Connections are sampled curves so they bend with the map, too.
@@ -7234,16 +7315,44 @@
             etherLine(pts);
         }
         const grown = etherGrown();
-        for (const l of t.leaves) {
-            if (l.r > grown) continue;
-            const q = etherNode(l), r = clamp(net.z * 2, coarsePointer ? 0.65 : 1.2, 3);
-            if (q.visibility < 0.04) continue;
-            ctx.fillStyle = l.color;
-            for (const p of etherCopies(q, r * 4.5)) {
-                ctx.globalAlpha = 0.055 * q.visibility;
-                ctx.beginPath(); ctx.arc(p.x, p.y, r * 4.5, 0, Math.PI * 2); ctx.fill();
-                ctx.globalAlpha = 0.8 * q.visibility;
-                ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        const starR = clamp(net.z * 2, coarsePointer ? 0.65 : 1.2, 3);
+        if (useWasm && t.leaves.length > 0) {
+            const n = t.leaves.length;
+            const inXY = new Float32Array(wasm.memory.buffer, wasm.ptr_ether_in_xy(), n * 2);
+            const inOrb = new Uint8Array(wasm.memory.buffer, wasm.ptr_ether_in_orb(), n);
+            for (let i = 0; i < n; i++) {
+                const l = t.leaves[i];
+                inXY[i * 2] = l.x;
+                inXY[i * 2 + 1] = l.y;
+                inOrb[i] = l.cam.ll ? 0 : 1;
+            }
+            const out = etherBatchProject(n, vw, vh);
+            for (let i = 0; i < n; i++) {
+                const l = t.leaves[i];
+                if (l.r > grown) continue;
+                const o = i * 4, vis = out[o + 2];
+                if (vis < 0.04) continue;
+                const q = { x: out[o], y: out[o + 1], visibility: vis };
+                ctx.fillStyle = l.color;
+                for (const p of etherCopies(q, starR * 4.5)) {
+                    ctx.globalAlpha = 0.055 * vis;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5, 0, Math.PI * 2); ctx.fill();
+                    ctx.globalAlpha = 0.8 * vis;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR, 0, Math.PI * 2); ctx.fill();
+                }
+            }
+        } else {
+            for (const l of t.leaves) {
+                if (l.r > grown) continue;
+                const q = etherNode(l);
+                if (q.visibility < 0.04) continue;
+                ctx.fillStyle = l.color;
+                for (const p of etherCopies(q, starR * 4.5)) {
+                    ctx.globalAlpha = 0.055 * q.visibility;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5, 0, Math.PI * 2); ctx.fill();
+                    ctx.globalAlpha = 0.8 * q.visibility;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, starR, 0, Math.PI * 2); ctx.fill();
+                }
             }
         }
         ctx.globalAlpha = 1;
