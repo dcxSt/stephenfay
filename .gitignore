@@ -6,3 +6,7 @@ public
 # Generated Python caches
 __pycache__/
 *.py[cod]
+
+# Rust WASM build cache
+wasm/target/
+
