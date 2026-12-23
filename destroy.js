@@ -1130,6 +1130,39 @@
         return camo && camoReveal <= 0 && !guy.dead;
     }
 
+    function popGlob(g) {
+        if (!g || g.dead) return;
+        g.dead = true;
+        for (let k = 0; k < 7 && parts.length < MAX_PARTICLES; k++) {
+            parts.push({ type: SPARK, x: g.x, y: g.y, vx: rand(-130, 130), vy: rand(-150, 40), life: rand(0.14, 0.28), color: k % 2 ? '#7bc043' : '#d8ff90' });
+        }
+        addPopup(g.x, g.y - 8, 'POP!', '#7bc043');
+        sfx('pop');
+    }
+
+    function railHitEnemies(x, y, x1, y1, cos) {
+        let hitAny = false;
+        for (const b of bots) if (!b.dead && segDist2(b.x, b.y - BOT_H / 2, x, y, x1, y1)[0] < 144) { hurtBot(b, 99, cos * 200, -150); hitAny = true; }
+        for (const f of flies) if (!f.dead && segDist2(f.x, f.y, x, y, x1, y1)[0] < 81) { killFly(f); hitAny = true; }
+        for (const g of globs) if (!g.dead && segDist2(g.x, g.y, x, y, x1, y1)[0] < 100) { popGlob(g); hitAny = true; }
+        if (keeper && !keeper.dying && segDist2(keeper.x, keeper.y - 20, x, y, x1, y1)[0] < 225) { hurtKeeper(10, cos * 200, true); hitAny = true; }
+        eachItem((it, line, ix, iy) => { if (segDist2(ix, iy, x, y, x1, y1)[0] < 100) { destroyItem(it, line); hitAny = true; } });
+        if (scene === 'shell' && shell) {
+            for (const c of shell.cells) if (segDist2(c.x, c.y, x, y, x1, y1)[0] < 100) { popCell(c); hitAny = true; }
+            for (const f of shell.foes) if (!f.dead && segDist2(f.x, f.y - 20, x, y, x1, y1)[0] < 196) { hurtFoe(f, 99, cos * 200); hitAny = true; }
+            if (shell.tank && shell.tank.landed && !shell.tank.dying) {
+                const eye = tankEye();
+                const crit = segDist2(eye.x, eye.y, x, y, x1, y1)[0] < 11 * 11;
+                const b = tankBody();
+                if (crit || segDist2(b.x, b.y, x, y, x1, y1)[0] < (TANK_R + 4) ** 2) {
+                    hurtTank(20, crit);
+                    hitAny = true;
+                }
+            }
+        }
+        if (hitAny) markHit(false);
+    }
+
     function rail(x, y, cos, sin, hole) {
         const max = Math.hypot(W, H);
         let len = 0, flyHit = false;
@@ -1158,18 +1191,7 @@
                 const u = k / steps;
                 parts.push({ type: SPARK, x: x + (x1 - x) * u + rand(-3, 3), y: y + (y1 - y) * u + rand(-3, 3), vx: rand(-70, 70), vy: rand(-70, 40), life: rand(0.14, 0.28), color: merged ? '#ff3fa4' : '#36c6d9' });
             }
-            for (const b of bots) if (!b.dead && segDist2(b.x, b.y - BOT_H / 2, x, y, x1, y1)[0] < 144) hurtBot(b, 99, cos * 200, -150);
-            for (const f of flies) if (!f.dead && segDist2(f.x, f.y, x, y, x1, y1)[0] < 81) killFly(f);
-            if (keeper && !keeper.dying && segDist2(keeper.x, keeper.y - 20, x, y, x1, y1)[0] < 225) hurtKeeper(10, cos * 200);
-            eachItem((it, line, ix, iy) => { if (segDist2(ix, iy, x, y, x1, y1)[0] < 100) destroyItem(it, line); });
-            if (scene === 'shell' && shell) {
-                for (const c of shell.cells) if (segDist2(c.x, c.y, x, y, x1, y1)[0] < 100) popCell(c);
-                for (const f of shell.foes) if (!f.dead && segDist2(f.x, f.y - 20, x, y, x1, y1)[0] < 196) hurtFoe(f, 99, cos * 200);
-                if (shell.tank) {
-                    const b = tankBody();
-                    if (segDist2(b.x, b.y, x, y, x1, y1)[0] < (TANK_R + 4) ** 2) hurtTank(20);
-                }
-            }
+            railHitEnemies(x, y, x1, y1, cos);
             return;
         }
         for (; len < max; len += 2) {
@@ -1181,18 +1203,7 @@
         }
         const x1 = x + cos * len, y1 = y + sin * len;
         beams.push({ x0: x, y0: y, x1, y1, t: 0.3 });
-        for (const b of bots) if (!b.dead && segDist2(b.x, b.y - BOT_H / 2, x, y, x1, y1)[0] < 144) hurtBot(b, 99, cos * 200, -150);
-        for (const f of flies) if (!f.dead && segDist2(f.x, f.y, x, y, x1, y1)[0] < 81) killFly(f);
-        if (keeper && !keeper.dying && segDist2(keeper.x, keeper.y - 20, x, y, x1, y1)[0] < 225) hurtKeeper(10, cos * 200);
-        eachItem((it, line, ix, iy) => { if (segDist2(ix, iy, x, y, x1, y1)[0] < 100) destroyItem(it, line); });
-        if (scene === 'shell' && shell) {
-            for (const c of shell.cells) if (segDist2(c.x, c.y, x, y, x1, y1)[0] < 100) popCell(c);
-            for (const f of shell.foes) if (!f.dead && segDist2(f.x, f.y - 20, x, y, x1, y1)[0] < 196) hurtFoe(f, 99, cos * 200);
-            if (shell.tank) {
-                const b = tankBody();
-                if (segDist2(b.x, b.y, x, y, x1, y1)[0] < (TANK_R + 4) ** 2) hurtTank(20);
-            }
-        }
+        railHitEnemies(x, y, x1, y1, cos);
     }
 
     const MAX_CHUNKS = coarsePointer ? 24 : 48;
@@ -1338,6 +1349,7 @@
             if (bd < R * 1.5) hurtBot(b, 1 + 5 * (1 - bd / (R * 1.5)), bdx / bd * 400, -250);
         }
         for (const f of flies) if (!f.dead && Math.hypot(f.x - x, f.y - y) < R * 1.6) killFly(f);
+        for (const g of globs) if (!g.dead && Math.hypot(g.x - x, g.y - y) < R * 1.6) popGlob(g);
         eachItem((it, line, ix, iy) => { if (Math.hypot(ix - x, iy - y) < R * 1.3) destroyItem(it, line); });
         if (scene === 'shell' && shell) {
             for (const c of shell.cells) if (Math.hypot(c.x - x, c.y - y) < R * 1.3) popCell(c);
@@ -1347,12 +1359,12 @@
             }
             if (shell.tank && shell.tank !== sparing) {
                 const b = tankBody(), td = Math.max(0, Math.hypot(b.x - x, b.y - y) - TANK_R);
-                if (td < R * 1.2) hurtTank(Math.ceil(10 * (1 - td / (R * 1.2))));
+                if (td < R * 1.2) hurtTank(Math.ceil(10 * (1 - td / (R * 1.2))), false);
             }
         }
         if (keeper && !keeper.dying) {
             const kd = Math.hypot(keeper.x - x, keeper.y - 20 - y);
-            if (kd < R * 1.5) hurtKeeper(2 + 6 * (1 - kd / (R * 1.5)), (keeper.x - x) / (kd || 1) * 300);
+            if (kd < R * 1.5) hurtKeeper(2 + 6 * (1 - kd / (R * 1.5)), (keeper.x - x) / (kd || 1) * 300, true);
         }
         if (bigFly.alive && flyRect) {
             const c = bigFlyCenter(), fd = Math.hypot(c.x - x, c.y - y);
@@ -1943,6 +1955,9 @@
         b.jumpCd -= dt;
         b.retarget -= dt;
         b.beam = b.arm = null;
+        if (b.hp <= BOT_HP * 0.5 && Math.random() < 3.5 * dt && parts.length < MAX_PARTICLES) {
+            parts.push({ type: SPARK, x: b.x + rand(-5, 5), y: b.y - rand(6, BOT_H - 4), vx: rand(-60, 60), vy: rand(-90, -10), life: rand(0.1, 0.22), color: Math.random() < 0.5 ? '#ffd24a' : '#ff6b2b' });
+        }
         if (b.say && (b.say.t -= dt) <= 0) b.say = null;
 
         if (b.mode === 'stacked') {
@@ -2160,6 +2175,8 @@
         // it was pregnant: a moment later its brood bursts out
         if (!oldAge) {
             addShake(8);
+            addHitStop(0.06);
+            registerKill(c.x, c.y, true);
             bigFly.broodT = 0.4;
         }
         openPortal();
@@ -2172,10 +2189,14 @@
         bigFly.hp += FLY_GROW_HP;
         fly.style.scale = String(1 + bigFly.stage * 0.4);
         const c = bigFlyCenter();
+        flashes.push({ x: c.x, y: c.y, r: 28 + bigFly.stage * 8, t: 0, life: 0.35, ring: true });
+        addShake(5);
+        addPopup(c.x, c.y - 24, 'EVOLVED!', '#7bc043');
         for (let i = 0; i < 10 && parts.length < MAX_PARTICLES; i++) {
             parts.push({ type: SMOKE, x: c.x + rand(-20, 20), y: c.y + rand(-20, 20), vx: rand(-40, 40), vy: rand(-40, 10), life: rand(0.5, 1), max: 1, size: rand(4, 9) });
         }
         sfx('grow');
+        sfx('buzz');
     }
 
     function updateBigFly(dt) {
@@ -2310,7 +2331,8 @@
             const close = Math.abs(dx) < 34 && Math.abs(guy.y - HEIGHT / 2 - (k.y - 20)) < 34;
             if (close && k.cd <= 0 && k.grounded) {
                 k.attack = 'windup';
-                k.attackT = 0.32;
+                k.attackT = 0.36;
+                k.windHits = 0;
                 sfx('whoosh');
                 if (Math.random() < 0.3) say(k, KEEPER_LINES.swat, true);
             } else dir = navigate(k, guy.x, guy.y, k.y, 18, 80);
@@ -2339,18 +2361,34 @@
         sfx('swat');
     }
 
-    function hurtKeeper(dmg, kx) {
+    function hurtKeeper(dmg, kx, heavy = false) {
         const k = keeper;
         if (!k || k.dying) return;
+        let stagger = false;
+        if (k.attack === 'windup') {
+            k.windHits = (k.windHits || 0) + (heavy ? 3 : 1);
+            if (heavy || k.windHits >= 3) {
+                stagger = true;
+                k.attack = 'recover';
+                k.attackT = 0.65;
+                k.cd = 1.4;
+                k.windHits = 0;
+                dmg *= 1.35;
+                addHitStop(0.04);
+                markHit(true);
+                addPopup(k.x, k.y - 46, 'STAGGER!', '#ffd24a');
+                sfx('crit');
+            }
+        }
         const before = k.hp / k.max;
         k.hp -= dmg;
-        k.hurt = 0.1;
-        k.vx += kx || 0;
+        k.hurt = stagger ? 0.2 : 0.1;
+        k.vx += (kx || 0) * (stagger ? 2.2 : 1);
         const now = Math.max(0, k.hp) / k.max;
         for (const mark of [2 / 3, 1 / 3, 0]) if (before > mark && now <= mark) dropPickup(k.x, k.y - 10);
         if (k.hp > 0) {
             if (Math.random() < 0.25) say(k, KEEPER_LINES.hurt, true);
-            sfx('oof');
+            if (!stagger) sfx('oof');
             return;
         }
         k.dying = true;
@@ -2359,7 +2397,9 @@
         keepersBeaten++;
         keeperWait = 0;
         say(k, KEEPER_LINES.die, true);
-        addShake(4);
+        addShake(5);
+        addHitStop(0.06);
+        registerKill(k.x, k.y - 20, true);
         sfx('oof');
     }
 
@@ -2420,23 +2460,27 @@
         return [ex * ex + ey * ey, t];
     }
 
-    // The first robot, fly or fly guy along a segment: { e, kind, t } or null
+    // The first robot, fly, glob, or boss along a segment: { e, kind, t, crit? } or null
     function enemyOnSegment(x0, y0, x1, y1, pad = 0) {
         let best = null;
-        const test = (e, kind, cx, cy, r) => {
+        const test = (e, kind, cx, cy, r, crit = false) => {
             const [d2, t] = segDist2(cx, cy, x0, y0, x1, y1);
-            if (d2 <= (r + pad) ** 2 && (!best || t < best.t)) best = { e, kind, t };
+            if (d2 <= (r + pad) ** 2 && (!best || t < best.t || (crit && !best.crit && t <= best.t + 0.08))) {
+                best = { e, kind, t, crit };
+            }
         };
         for (const b of bots) if (!b.dead) test(b, 'bot', b.x, b.y - BOT_H / 2, 10);
         for (const f of flies) if (!f.dead) test(f, 'fly', f.x, f.y, 7);
+        for (const g of globs) if (!g.dead) test(g, 'glob', g.x, g.y, 7);
         if (keeper && !keeper.dying) test(keeper, 'keeper', keeper.x, keeper.y - 20, 13);
         eachItem((it, line, ix, iy) => test({ it, line }, 'item', ix, iy, 9));
         if (scene === 'shell' && shell) {
             for (const c of shell.cells) if (!c.dead) test(c, 'cell', c.x, c.y, 5 + c.size * 4);
             for (const f of shell.foes) if (!f.dead) test(f, 'foe', f.x, f.y - 20, 11);
             if (shell.tank && shell.tank.landed && !shell.tank.dying) {
-                const b = tankBody();
-                test(shell.tank, 'tank', b.x, b.y, TANK_R);
+                const b = tankBody(), eye = tankEye();
+                test(shell.tank, 'tank', b.x, b.y, TANK_R, false);
+                test(shell.tank, 'tank', eye.x, eye.y, 9, true);
             }
         }
         return best;
@@ -2444,13 +2488,14 @@
 
     function damageEnemy(hit, dmg, vx, vy) {
         const v = Math.hypot(vx, vy) || 1;
-        markHit(false);
+        markHit(!!hit.crit);
         if (hit.kind === 'fly') killFly(hit.e);
+        else if (hit.kind === 'glob') popGlob(hit.e);
         else if (hit.kind === 'item') destroyItem(hit.e.it, hit.e.line);
         else if (hit.kind === 'cell') popCell(hit.e);
         else if (hit.kind === 'foe') hurtFoe(hit.e, dmg, vx / v * 50);
-        else if (hit.kind === 'tank') hurtTank(dmg);
-        else if (hit.kind === 'keeper') hurtKeeper(dmg, vx / v * 40);
+        else if (hit.kind === 'tank') hurtTank(dmg, !!hit.crit);
+        else if (hit.kind === 'keeper') hurtKeeper(dmg, vx / v * 40, dmg >= 6);
         else hurtBot(hit.e, dmg, vx / v * 60, -40);
     }
 
@@ -2477,6 +2522,7 @@
         if (stack && stack.members.includes(b)) disbandStack();   // timber
         const cx = b.x, cy = b.y - BOT_H / 2;
         registerKill(cx, cy, true);
+        if (guy.hp < MAX_HP * 0.55 && Math.random() < 0.28) dropPickup(cx, cy);
         const cols = [botColors.g, botColors.y, botColors.d, botColors.k, botColors.e];
         for (let i = 0; i < 14 && parts.length < MAX_PARTICLES; i++) {
             parts.push({ type: SHELL, x: cx + rand(-6, 6), y: cy + rand(-8, 8), vx: rand(-200, 200), vy: rand(-320, -60), life: rand(0.8, 1.6), bounces: 0, color: pick(cols), size: 2 });
@@ -2554,6 +2600,23 @@
                 ctx.fillRect(-5, 6, 10, 6);
             }
             ctx.restore();
+            if (b.charge > 0) {
+                // laser shot telegraph glint
+                const p = 1 - b.charge / 0.25;
+                const ex = x + b.facing * 6, ey = top + 9;
+                ctx.save();
+                ctx.globalAlpha = 0.5 + 0.5 * p;
+                ctx.strokeStyle = '#ff3b2a';
+                ctx.lineWidth = 1.5;
+                const r = 8 * (1 - p) + 2;
+                ctx.beginPath();
+                ctx.moveTo(ex - r, ey); ctx.lineTo(ex + r, ey);
+                ctx.moveTo(ex, ey - r); ctx.lineTo(ex, ey + r);
+                ctx.stroke();
+                ctx.fillStyle = '#fff3b0';
+                ctx.fillRect(ex - 1, ey - 1, 2, 2);
+                ctx.restore();
+            }
             if (b.prop) {
                 const w = Math.floor(b.t * 30) % 2 ? 16 : 6;
                 ctx.fillStyle = botColors.m;
@@ -2599,6 +2662,12 @@
         for (let i = 0; i < 3; i++) {
             ctx.fillRect(18 + i * 3, -4, 1, 8);
             ctx.fillRect(17, -3 + i * 3, 9, 1);
+        }
+        if (k.attack === 'windup') {
+            // readable wind-up telegraph glint (shoot heavily now to stagger!)
+            ctx.strokeStyle = Math.floor(clock * 24) % 2 ? '#ffd24a' : '#ff3b2a';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(14.5, -6.5, 14, 13);
         }
         ctx.restore();
         ctx.globalAlpha = 1;
@@ -3204,11 +3273,19 @@
         b.shootT -= dt;
         if (!guy.dead && !hidden()) {
             if (Math.abs(dx) > 2) b.facing = Math.sign(dx);
-            if (d < 300 && b.shootT <= 0) {
+            if (b.charge > 0) {
+                b.charge -= dt;
+                if (b.charge <= 0) {
+                    b.charge = 0;
+                    fireLaser(b);
+                }
+            } else if (d < 300 && b.shootT <= 0) {
                 b.shootT = rand(1.8, 3);
-                fireLaser(b);
+                b.charge = 0.25;
             }
             if (Math.abs(dx) > 110 || d > 260) dir = navigate(b, guy.x, guy.y, b.y, 100, 120);
+        } else {
+            b.charge = 0;
         }
         if (!b.evilSaid && !b.say) {
             b.evilSaid = true;
@@ -3508,6 +3585,7 @@
     function updateGlobs(dt) {
         for (let i = globs.length - 1; i >= 0; i--) {
             const g = globs[i];
+            if (g.dead) { globs.splice(i, 1); continue; }
             g.vy += GLOB_G * dt;
             g.x += g.vx * dt;
             g.y += g.vy * dt;
@@ -4669,6 +4747,7 @@
         f.prop = false;
         f.grounded = false;
         shell.freed++;
+        registerKill(f.x, f.y - 20, true);
         say(f, FOE_LINES.die, true);
         shell.ghosts.push({ x: f.x, y: f.y - 24, t: 0 });
         for (let i = 0; i < 10 && parts.length < MAX_PARTICLES; i++) {
@@ -4690,6 +4769,11 @@
     function tankBody() {
         const k = shell.tank;
         return { x: k.x, y: k.y - 30 * TANK_S };
+    }
+
+    function tankEye() {
+        const k = shell.tank, b = tankBody();
+        return { x: b.x + k.facing * 24 * TANK_S, y: b.y - 4 * TANK_S };
     }
 
     function updateTank(dt) {
@@ -4802,15 +4886,30 @@
         }
     }
 
-    function hurtTank(dmg) {
+    function hurtTank(dmg, crit = false) {
         const k = shell && shell.tank;
         if (!k || !k.landed || k.dying || dmg <= 0) return;
-        k.hp -= dmg;
-        k.hurt = 0.08;
-        sfx('clank');
+        const dealt = crit ? Math.ceil(dmg * 1.75) : dmg;
+        k.hp -= dealt;
+        k.hurt = crit ? 0.14 : 0.08;
+        if (crit) {
+            const eye = tankEye();
+            markHit(true);
+            addHitStop(0.03);
+            addPopup(eye.x, eye.y - 14, 'CRIT!', '#ffd24a');
+            for (let i = 0; i < 6 && parts.length < MAX_PARTICLES; i++) {
+                parts.push({ type: SPARK, x: eye.x, y: eye.y, vx: rand(-180, 180), vy: rand(-180, 60), life: rand(0.12, 0.28), color: i % 2 ? '#ffd24a' : '#ff3b2a' });
+            }
+            sfx('crit');
+        } else {
+            sfx('clank');
+        }
         if (k.hp <= 0) {
             k.hp = 0;
             k.dying = 0.001;
+            const b = tankBody();
+            registerKill(b.x, b.y, true);
+            addHitStop(0.07);
             sfx('alarm');
         }
     }
@@ -4940,6 +5039,14 @@
         ctx.rotate(f > 0 ? -2.3 : -0.85);
         ctx.fillStyle = '#2b2f38';
         ctx.fillRect(0, -3, 18, 6);
+        if (k.landed && !k.dying && k.cannonT < 0.45) {
+            // mortar shell launch telegraph
+            const glow = 1 - k.cannonT / 0.45;
+            ctx.fillStyle = `rgba(255,95,42,${0.4 + 0.6 * glow})`;
+            ctx.fillRect(14, -4, 6, 8);
+            ctx.fillStyle = '#fff3b0';
+            ctx.fillRect(17, -2, 3, 4);
+        }
         ctx.restore();
         // the hull
         const hull = k.hurt > 0 ? '#ffffff' : '#3b4252';
@@ -4953,6 +5060,8 @@
         for (let i = -28; i < 28; i += 8) ctx.fillRect(x + i, y + 6, 4, 2);
         ctx.fillStyle = `rgba(255,59,42,${0.7 + Math.sin(clock * 8) * 0.3})`;
         ctx.fillRect(x + f * 24 - 3, y - 6, 6, 4);
+        ctx.fillStyle = '#fff3b0';
+        ctx.fillRect(x + f * 24 - 1, y - 5, 2, 2);
         // the chaingun
         ctx.save();
         ctx.translate(x + f * 22, y - 2);
