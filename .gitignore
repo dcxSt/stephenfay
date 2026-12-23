@@ -9,4 +9,5 @@ __pycache__/
 
 # Rust WASM build cache
 wasm/target/
+wasm/Cargo.lock
 

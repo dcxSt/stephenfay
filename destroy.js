@@ -189,7 +189,8 @@
     let guy = null;
     let weapon = 0, cooldown = 0, nadeCooldown = 0, firing = false, shotQueued = false, muzzleFlash = 0, shakeAmt = 0, deployT = 0;
     let camo = false, camoE = 1, camoReveal = 0, lastSeenX = 0, lastSeenY = 0;
-    let bullets = [], rockets = [], nades = [], parts = [], beams = [], flashes = [], chunks = [];
+    let bullets = [], rockets = [], nades = [], parts = [], beams = [], flashes = [], chunks = [], popups = [];
+    let hitStop = 0, combo = 0, comboT = 0, hitMarkT = 0, hitMarkCrit = false;
     let scrollX = 0, scrollY = 0, fly = null, flyRect = null, toggle = null, toggleRect = null, toggleCd = 0;
     let origAlp = null, origPal = null, tileDirty = null, dirtyTiles = new Set(), TW = 0, hadDamage = false;
     let bots = [], flies = [], clock = 0, botTimer = 3, lastSay = -10, scrapped = 0, swatted = 0;
@@ -735,7 +736,7 @@
     function newGuy(x, y, chute) {
         return {
             x, y, vx: 0, vy: 0, grounded: false, state: chute ? 'chute' : 'air', forceChute: chute,
-            jumps: 1, facing: 1, aim: 0, wall: 0, wallPush: 0, coyote: 0, dropping: false,
+            jumps: 1, facing: 1, aim: 0, wall: 0, wallPush: 0, coyote: 0, jumpBuf: 0, dropping: false,
             spin: 0, walk: 0, kick: 0, jumpHeld: false, spaceHeld: false, downHeld: false, groundTime: 0,
             hp: MAX_HP, hurtT: 0, dead: false, deadT: 0, deadRot: 0,
         };
@@ -803,6 +804,7 @@
         const dir = (k.right ? 1 : 0) - (k.left ? 1 : 0);
         g.spin = Math.max(0, g.spin - dt);
         g.coyote = Math.max(0, g.coyote - dt);
+        g.jumpBuf = jumpPressed ? 0.11 : Math.max(0, g.jumpBuf - dt);
         g.kick = Math.max(0, g.kick - dt * 40);
         g.hurtT -= dt;
 
@@ -899,10 +901,11 @@
         }
         if (g.grounded) {
             g.groundTime += dt;
-            if (jumpPressed) {
+            if (jumpPressed || g.jumpBuf > 0) {
                 g.vy = -JUMP_SPEED;
                 g.grounded = false;
                 g.jumps = 1;
+                g.jumpBuf = 0;
                 jumpPressed = false;   // this press was the jump, not the flip
             } else if ((downPressed || (k.down && g.groundTime > 0.2)) && g.y < H) {
                 // drop through the line he's standing on (holding S keeps going, a line at a time)
@@ -915,7 +918,7 @@
                 const ground = groundUnder(g.x, g.y);
                 if (ground === null) {
                     g.grounded = false;
-                    g.coyote = 0.08;
+                    g.coyote = 0.11;
                     g.jumps = 1;
                     g.vy = 0;
                 } else {
@@ -931,11 +934,13 @@
                 if (g.coyote > 0) {
                     g.vy = -JUMP_SPEED;
                     g.coyote = 0;
+                    g.jumpBuf = 0;
                 } else if (g.jumps < 2) {
                     g.vy = -FLIP_SPEED;
                     g.jumps = 2;
                     g.spin = FLIP_TIME;
                     g.forceChute = false;
+                    g.jumpBuf = 0;
                 }
             }
             const gliding = (jumpHeld || g.forceChute) && g.vy > 0 && !k.down && g.spin <= 0 && !swim && !g.jetting;
@@ -1043,7 +1048,7 @@
         sfx(w.sound);
         if (w.push) {
             guy.vx -= pose.cos * w.push;
-            if (!guy.grounded && guy.state !== 'climb') guy.vy -= pose.sin * w.push * 0.7;
+            if (!guy.grounded && guy.state !== 'climb') guy.vy -= pose.sin * w.push * 0.92;
         }
         if (w.kind === 'rocket') {
             rockets.push({ x: m.x, y: m.y, vx: pose.cos * w.speed, vy: pose.sin * w.speed, life: 3, blast: w.blast });
@@ -1148,6 +1153,11 @@
             }
             syncWasmDirty();
             beams.push({ x0: x, y0: y, x1, y1, t: 0.3 });
+            const steps = Math.min(24, Math.max(6, Math.floor(len / 48)));
+            for (let k = 1; k < steps && parts.length < MAX_PARTICLES; k++) {
+                const u = k / steps;
+                parts.push({ type: SPARK, x: x + (x1 - x) * u + rand(-3, 3), y: y + (y1 - y) * u + rand(-3, 3), vx: rand(-70, 70), vy: rand(-70, 40), life: rand(0.14, 0.28), color: merged ? '#ff3fa4' : '#36c6d9' });
+            }
             for (const b of bots) if (!b.dead && segDist2(b.x, b.y - BOT_H / 2, x, y, x1, y1)[0] < 144) hurtBot(b, 99, cos * 200, -150);
             for (const f of flies) if (!f.dead && segDist2(f.x, f.y, x, y, x1, y1)[0] < 81) killFly(f);
             if (keeper && !keeper.dying && segDist2(keeper.x, keeper.y - 20, x, y, x1, y1)[0] < 225) hurtKeeper(10, cos * 200);
@@ -1479,16 +1489,49 @@
             for (let s = 0; s < steps; s++) {
                 const nx = n.x + n.vx * dt / steps, ny = n.y + n.vy * dt / steps;
                 if (nx < 2 || nx > W - 2 || solidAt(Math.floor(nx), Math.floor(n.y))) {
-                    if (Math.abs(n.vx) > 60) sfx('clink');
+                    if (Math.abs(n.vx) > 60) {
+                        sfx('clink');
+                        if (parts.length < MAX_PARTICLES) parts.push({ type: SPARK, x: n.x, y: n.y, vx: -n.vx * 0.3 + rand(-40, 40), vy: rand(-80, -20), life: 0.14, color: '#ffd24a' });
+                    }
                     n.vx = -n.vx * 0.45;
                 } else n.x = nx;
                 if (solidAt(Math.floor(n.x), Math.floor(ny))) {
-                    if (n.vy > 120) sfx('clink');
+                    if (n.vy > 120) {
+                        sfx('clink');
+                        if (parts.length < MAX_PARTICLES) parts.push({ type: SPARK, x: n.x, y: n.y, vx: rand(-60, 60), vy: -rand(40, 110), life: 0.14, color: '#ffd24a' });
+                    }
                     if (n.vy > 0) n.vx *= 0.75;
                     n.vy = Math.abs(n.vy) < 60 ? 0 : -n.vy * 0.4;
                 } else n.y = ny;
             }
             n.spin += n.vx * dt * 0.15;
+        }
+    }
+
+    function addHitStop(dur) {
+        if (!reducedMotion) hitStop = Math.max(hitStop, Math.min(0.055, dur));
+    }
+
+    function addPopup(x, y, text, color = '#ffd24a') {
+        if (popups.length >= 18) popups.shift();
+        popups.push({ x, y, text, color, t: 0, life: 0.85, vy: -34 });
+    }
+
+    function markHit(crit = false) {
+        hitMarkT = crit ? 0.16 : 0.1;
+        hitMarkCrit = crit;
+    }
+
+    function registerKill(x, y, big = false) {
+        combo++;
+        comboT = 3.5;
+        markHit(true);
+        if (big) addHitStop(0.032);
+        else if (combo >= 3) addHitStop(0.016);
+        if (combo >= 3 && guy && !guy.dead) {
+            guy.hp = Math.min(MAX_HP, guy.hp + (big ? 4 : 2));
+            addPopup(x, y - 16, `x${combo}`, combo >= 6 ? '#ff3fa4' : '#2de2e6');
+            if (combo === 3 || combo === 6 || combo === 10) sfx('streak');
         }
     }
 
@@ -2401,6 +2444,7 @@
 
     function damageEnemy(hit, dmg, vx, vy) {
         const v = Math.hypot(vx, vy) || 1;
+        markHit(false);
         if (hit.kind === 'fly') killFly(hit.e);
         else if (hit.kind === 'item') destroyItem(hit.e.it, hit.e.line);
         else if (hit.kind === 'cell') popCell(hit.e);
@@ -2432,6 +2476,7 @@
         if (b.post) b.post.worker = null;
         if (stack && stack.members.includes(b)) disbandStack();   // timber
         const cx = b.x, cy = b.y - BOT_H / 2;
+        registerKill(cx, cy, true);
         const cols = [botColors.g, botColors.y, botColors.d, botColors.k, botColors.e];
         for (let i = 0; i < 14 && parts.length < MAX_PARTICLES; i++) {
             parts.push({ type: SHELL, x: cx + rand(-6, 6), y: cy + rand(-8, 8), vx: rand(-200, 200), vy: rand(-320, -60), life: rand(0.8, 1.6), bounces: 0, color: pick(cols), size: 2 });
@@ -2441,7 +2486,7 @@
         }
         flashes.push({ x: cx, y: cy, r: 12, t: 0, life: 0.15 });
         carve(cx, cy, 7, { debris: 0.4, speed: 200 });   // and takes a little of the page with it
-        addShake(2);
+        addShake(2.5);
         sfx('crunch');
         for (const o of bots) {
             if (o.dead || Math.hypot(o.x - b.x, o.y - b.y) > 160) continue;
@@ -2454,6 +2499,7 @@
         if (f.dead) return;
         f.dead = true;
         swatted++;
+        registerKill(f.x, f.y, false);
         // splat
         if (parts.length < MAX_PARTICLES) parts.push({ type: SPLAT, x: f.x, y: f.y, rot: rand(0, Math.PI * 2), size: rand(12, 18), life: 1.6 });
         for (let i = 0; i < 3 && parts.length < MAX_PARTICLES; i++) {
@@ -2754,7 +2800,10 @@
         beams = [];
         flashes = [];
         chunks = [];
+        popups = [];
         lasers = [];
+        hitStop = 0;
+        hitMarkT = 0;
         stack = null;
     }
 
@@ -7362,19 +7411,19 @@
     }
 
     const SOUNDS = {
-        pistol: t => { noise(t, 0.09, 'bandpass', 2400, 700, 0.5, 0.9); tone(t, 0.06, 'square', 220, 90, 0.06); },
-        smg: t => noise(t, 0.05, 'bandpass', 2800, 900, 0.35, 1),
-        shotgun: t => { noise(t, 0.28, 'lowpass', 2600, 300, 0.8); tone(t, 0.12, 'sine', 140, 50, 0.3); },
+        pistol: t => { const p = rand(0.93, 1.07); noise(t, 0.09, 'bandpass', 2400 * p, 700 * p, 0.5, 0.9); tone(t, 0.06, 'square', 220 * p, 90 * p, 0.06); },
+        smg: t => { const p = rand(0.92, 1.09); noise(t, 0.05, 'bandpass', 2800 * p, 900 * p, 0.35, 1); },
+        shotgun: t => { const p = rand(0.94, 1.06); noise(t, 0.28, 'lowpass', 2600 * p, 300 * p, 0.8); tone(t, 0.12, 'sine', 140 * p, 50 * p, 0.3); },
         rocket: t => noise(t, 0.45, 'bandpass', 500, 1800, 0.4, 0.6),
         rail: t => { tone(t, 0.35, 'sawtooth', 2200, 120, 0.1); noise(t, 0.2, 'highpass', 3000, 1500, 0.25); },
-        boom: t => { noise(t, 0.9, 'lowpass', 1200, 60, 1); tone(t, 0.5, 'sine', 110, 35, 0.6); },
+        boom: t => { const p = rand(0.92, 1.08); noise(t, 0.9, 'lowpass', 1200 * p, 60, 1); tone(t, 0.5, 'sine', 110 * p, 35, 0.6); },
         throw: t => noise(t, 0.12, 'bandpass', 900, 1600, 0.15, 1.5),
-        clink: t => tone(t, 0.04, 'triangle', 1800, 1400, 0.04),
+        clink: t => { const p = rand(0.9, 1.12); tone(t, 0.04, 'triangle', 1800 * p, 1400 * p, 0.04); },
         splat: t => { noise(t, 0.15, 'lowpass', 900, 200, 0.5); tone(t, 0.1, 'sine', 300, 80, 0.2); },
-        clank: t => { tone(t, 0.07, 'square', 320, 160, 0.08); noise(t, 0.05, 'bandpass', 3200, 2000, 0.2, 2); },
+        clank: t => { const p = rand(0.9, 1.12); tone(t, 0.07, 'square', 320 * p, 160 * p, 0.08); noise(t, 0.05, 'bandpass', 3200 * p, 2000 * p, 0.2, 2); },
         crunch: t => { noise(t, 0.4, 'lowpass', 2400, 150, 0.7); tone(t, 0.25, 'square', 220, 50, 0.12); },
         weld: t => noise(t, 0.05, 'highpass', 5000, 4000, 0.04),
-        pop: t => tone(t, 0.07, 'square', 900, 250, 0.05),
+        pop: t => { const p = rand(0.9, 1.12); tone(t, 0.07, 'square', 900 * p, 250 * p, 0.05); },
         buzz: t => tone(t, 0.3, 'sawtooth', 160, 200, 0.03),
         beep: t => { tone(t, 0.05, 'square', 1250, 1250, 0.03); tone(t + 0.07, 0.05, 'square', 950, 950, 0.03); },
         squish: t => { noise(t, 0.08, 'lowpass', 1400, 300, 0.25); tone(t, 0.06, 'sine', 240, 120, 0.12); },
@@ -7386,6 +7435,8 @@
         portal: t => { tone(t, 0.6, 'sine', 220, 880, 0.12); noise(t, 0.5, 'bandpass', 400, 2400, 0.12, 2); },
         laser: t => tone(t, 0.09, 'square', 1500, 500, 0.04),
         ding: t => tone(t, 0.25, 'sine', 1320, 1320, 0.06),
+        streak: t => { tone(t, 0.12, 'triangle', 660, 990, 0.07); tone(t + 0.07, 0.16, 'triangle', 990, 1320, 0.07); },
+        crit: t => { tone(t, 0.08, 'triangle', 1200, 1800, 0.08); noise(t, 0.05, 'highpass', 3600, 2200, 0.14); },
         alarm: t => { for (let i = 0; i < 4; i++) tone(t + i * 0.18, 0.16, 'square', i % 2 ? 660 : 880, i % 2 ? 660 : 880, 0.05); },
         spit: t => noise(t, 0.12, 'bandpass', 700, 300, 0.25, 3),
         jet: t => noise(t, 0.12, 'lowpass', 600, 300, 0.07),
@@ -7748,8 +7799,10 @@
         drawBullets();
         drawBeams();
         drawFlashes();
+        drawPopups();
         drawSpeech();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawHitMarker();
         if (scene === 'site') {
             drawBossBar();
             if (portal) drawPortalArrow();
@@ -8040,6 +8093,40 @@
         ctx.globalAlpha = 1;
     }
 
+    function drawPopups() {
+        if (!popups.length) return;
+        ctx.font = "bold 11px 'IBM Plex Mono', monospace";
+        ctx.textAlign = 'center';
+        for (const p of popups) {
+            const k = p.t / p.life;
+            ctx.globalAlpha = Math.max(0, 1 - k * k);
+            ctx.fillStyle = '#000000';
+            ctx.fillText(p.text, Math.round(p.x) + 1, Math.round(p.y) + 1);
+            ctx.fillStyle = p.color;
+            ctx.fillText(p.text, Math.round(p.x), Math.round(p.y));
+        }
+        ctx.textAlign = 'left';
+        ctx.globalAlpha = 1;
+    }
+
+    function drawHitMarker() {
+        if (hitMarkT <= 0 || !pointer.has || coarsePointer || scene === 'net') return;
+        const k = clamp(hitMarkT / (hitMarkCrit ? 0.16 : 0.1), 0, 1);
+        const x = pointer.x, y = pointer.y;
+        const r0 = 5 + (1 - k) * 3, r1 = r0 + (hitMarkCrit ? 6 : 4);
+        ctx.save();
+        ctx.globalAlpha = k;
+        ctx.strokeStyle = hitMarkCrit ? (merged ? '#2de2e6' : '#ffd24a') : '#ffffff';
+        ctx.lineWidth = hitMarkCrit ? 2 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(x - r1, y - r1); ctx.lineTo(x - r0, y - r0);
+        ctx.moveTo(x + r1, y - r1); ctx.lineTo(x + r0, y - r0);
+        ctx.moveTo(x - r1, y + r1); ctx.lineTo(x - r0, y + r0);
+        ctx.moveTo(x + r1, y + r1); ctx.lineTo(x + r0, y + r0);
+        ctx.stroke();
+        ctx.restore();
+    }
+
     // --------------------------------------------------------------------- loop
 
     // Keep him in the middle of the screen while he moves (and for a moment after,
@@ -8065,6 +8152,15 @@
         cooldown -= dt;
         nadeCooldown -= dt;
         muzzleFlash -= dt;
+        hitMarkT = Math.max(0, hitMarkT - dt);
+        if (comboT > 0 && (comboT -= dt) <= 0) combo = 0;
+        for (let i = popups.length - 1; i >= 0; i--) {
+            const p = popups[i];
+            p.t += dt;
+            p.y += p.vy * dt;
+            p.vy *= Math.exp(-dt * 2.5);
+            if (p.t >= p.life) popups.splice(i, 1);
+        }
         updateCamo(dt);
         updateHints(dt);
         if ((firing || shotQueued || padFire) && cooldown <= 0) {
@@ -8091,6 +8187,12 @@
         if (!active) return;
         const dt = Math.min(0.05, (now - lastTime) / 1000);
         lastTime = now;
+        if (hitStop > 0 && scene !== 'net' && !birth && !dialog && !fade) {
+            hitStop = Math.max(0, hitStop - dt);
+            render();
+            raf = requestAnimationFrame(frame);
+            return;
+        }
         acc += dt;
         bannerT -= dt;
         const inSky = scene !== 'site';
@@ -8348,6 +8450,8 @@
         beams = [];
         flashes = [];
         chunks = [];
+        popups = [];
+        hitStop = combo = comboT = hitMarkT = 0;
         firing = false;
         cooldown = nadeCooldown = shakeAmt = deployT = 0;
         camo = false;
@@ -8426,6 +8530,9 @@
         robotsEvil = factoryDown = false;
         globs = [];
         lasers = [];
+        chunks = [];
+        popups = [];
+        hitStop = combo = comboT = hitMarkT = 0;
         clearTimeout(rebuildTimer);
         // bring the text straight back rather than fading it in from transparent
         document.body.style.transition = 'none';
