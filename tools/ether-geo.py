@@ -230,7 +230,9 @@ def geolocate(data):
         for k in g['kids']:
             for c in k['kids']:
                 ll, label = None, None
-                if c['k'] == 'tfl' and c['id'] in tfl:
+                if isinstance(c.get('ll'), list) and len(c['ll']) == 2 and c.get('pl'):
+                    ll, label = (float(c['ll'][0]), float(c['ll'][1])), c['pl']
+                elif c['k'] == 'tfl' and c['id'] in tfl:
                     ll, label = tfl[c['id']], 'London'
                 elif c['k'] == 'surf':
                     ll, label = (51.507, -0.128), 'London'

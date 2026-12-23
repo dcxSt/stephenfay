@@ -81,6 +81,18 @@ PLACES = [
     ('south america', 'Cusco, Peru', -13.53, -71.97, r'cusco|cuzco', 'Cusco cámara en vivo'),
     ('south america', 'Cartagena, Colombia', 10.39, -75.48, r'cartagena', 'Cartagena Colombia cámara en vivo'),
     ('south america', 'Montevideo, Uruguay', -34.90, -56.16, r'montevideo', 'Montevideo cámara en vivo'),
+    ('americas', 'Mexico City, Mexico', 19.43, -99.13, r'mexico city|cdmx|z[oó]calo|ciudad de m[eé]xico', 'CDMX cámara en vivo'),
+    ('americas', 'Cancún, Mexico', 21.16, -86.85, r'canc[uú]n|playa del carmen|cozumel', 'Cancun live webcam'),
+    ('americas', 'Costa Rica', 9.93, -84.09, r'costa rica|arenal|jaco|tamarindo', 'Costa Rica live webcam'),
+    ('nordics', 'Reykjavik, Iceland', 64.15, -21.94, r'reykjavik|iceland|katla|grindavik', 'Iceland live webcam'),
+    ('nordics', 'Tromsø, Norway', 69.65, 18.96, r'troms[oø]|lofoten|norway|bergen|oslo', 'Norway live webcam'),
+    ('nordics', 'Helsinki, Finland', 60.17, 24.94, r'helsinki|rovaniemi|lapland|finland', 'Finland live webcam'),
+    ('mediterranean', 'Athens, Greece', 37.98, 23.73, r'athens|santorini|mykonos|greece|acropolis', 'Greece live webcam'),
+    ('mediterranean', 'Istanbul, Turkey', 41.01, 28.98, r'istanbul|bosphorus|galata|boğaz', 'Istanbul live camera'),
+    ('oceania', 'Sydney, Australia', -33.87, 151.21, r'sydney|bondi|manly|harbour', 'Sydney live webcam'),
+    ('oceania', 'Melbourne, Australia', -37.81, 144.96, r'melbourne|gold coast|brisbane|perth', 'Australia live webcam'),
+    ('oceania', 'Auckland, New Zealand', -36.85, 174.76, r'auckland|queenstown|wellington|new zealand', 'New Zealand live webcam'),
+    ('middle east', 'Dubai, UAE', 25.20, 55.27, r'dubai|burj|marina', 'Dubai live webcam'),
 ]
 
 
@@ -104,14 +116,12 @@ def correct_places(data):
                 if c['k'] == 'yt' and c['id'] in OVERRIDES:
                     lat, lon, label = OVERRIDES[c['id']]
                     c.update(ll=[lat, lon], pl=label)
-                    if c['id'] == 'SudKYejNOCo':
-                        c['geo'] = 'approximate country; rotating cameras'
 
 
 def extend(data):
     seen = {(c['k'], c['id']) for g in data['groups'] for k in g['kids'] for c in k['kids']}
     proposals = {}
-    with cf.ThreadPoolExecutor(max_workers=4) as ex:
+    with cf.ThreadPoolExecutor(max_workers=6) as ex:
         for place, found in zip(PLACES, ex.map(lambda p: cams.search(p[-1]), PLACES)):
             region, label, lat, lon, aliases, query = place
             kept = 0
@@ -125,12 +135,11 @@ def extend(data):
                     continue
                 proposals[v['id']] = (v, place)
                 kept += 1
-                if kept >= 5:
+                if kept >= 6:
                     break
             print(f'{region}: {label}: {kept} candidates', flush=True)
     counts = {}
-    checked = datetime.now(timezone.utc).isoformat(timespec='seconds')
-    with cf.ThreadPoolExecutor(max_workers=6) as ex:
+    with cf.ThreadPoolExecutor(max_workers=12) as ex:
         for (vid, (v, place)), ok in zip(proposals.items(), ex.map(cams.embeddable, proposals)):
             if not ok:
                 continue
@@ -138,8 +147,7 @@ def extend(data):
             category = next((cat for cat, rx in cams.SORT if re.search(rx, v['title'], re.I)), 'cities')
             title = cams.clean(v['title'], v['owner'])
             c = {'k': 'yt', 'id': vid, 'n': cams.short(title), 't': title, 'by': v['owner'],
-                 'll': [lat, lon], 'pl': label, 'region': region, 'geo': 'approximate place',
-                 'checked': checked, 'sourceTitle': v['title'], 'source': f'https://www.youtube.com/watch?v={vid}'}
+                 'll': [round(lat, 3), round(lon, 3)], 'pl': label}
             group = next((g for g in data['groups'] if g['n'] == category), None)
             if group is None:
                 group = {'n': category, 'kids': []}; data['groups'].append(group)
