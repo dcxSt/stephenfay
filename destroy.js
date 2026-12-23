@@ -6327,7 +6327,8 @@
     }
 
     function enterNet() {
-        shellState = saveScene();
+        if (scene === 'site' && !siteState) siteState = saveScene();
+        else if (scene === 'shell') shellState = saveScene();
         scene = 'net';
         closeStream();
         allocWorld(document.documentElement.clientWidth, sceneHeight());
@@ -7290,6 +7291,23 @@
         ctx.globalAlpha = 1;
     }
 
+    const etherGlowSprites = new Map();
+    function getEtherGlowSprite(color) {
+        let s = etherGlowSprites.get(color);
+        if (s) return s;
+        s = document.createElement('canvas');
+        s.width = s.height = 24;
+        const g = s.getContext('2d');
+        const gr = g.createRadialGradient(12, 12, 0.5, 12, 12, 12);
+        gr.addColorStop(0, color);
+        gr.addColorStop(0.28, color);
+        gr.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = gr;
+        g.fillRect(0, 0, 24, 24);
+        etherGlowSprites.set(color, s);
+        return s;
+    }
+
     function drawEther() {
         const vw = window.innerWidth, vh = window.innerHeight, t = net.tree;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -7301,7 +7319,7 @@
             ctx.textAlign = 'left';
             return;
         }
-        const key = [net.z, net.cx, net.cy, net.blend, view.width, view.height].join();
+        const key = [net.z, net.cx, net.cy, net.blend, net.filter || 'all', view.width, view.height].join();
         if (net.grow >= 1 && (key === net.cacheKey || key === net.lastKey)) {
             if (key !== net.cacheKey) {
                 if (!net.cache) net.cache = document.createElement('canvas');
@@ -7363,104 +7381,157 @@
             ctx.lineWidth = 0.6;
             for (let lat = -60; lat <= 60; lat += 30) {
                 const pts = [];
-                for (let lon = -180; lon <= 180; lon += 5) pts.push({ x: lon / 180 * S, y: -lat / 180 * S });
+                for (let lon = -180; lon <= 180; lon += 10) pts.push({ x: lon / 180 * S, y: -lat / 180 * S });
                 etherLine(pts);
             }
             for (let lon = -180; lon <= 180; lon += 30) {
                 const pts = [];
-                for (let lat = -84; lat <= 84; lat += 4) pts.push({ x: lon / 180 * S, y: -lat / 180 * S });
+                for (let lat = -84; lat <= 84; lat += 8) pts.push({ x: lon / 180 * S, y: -lat / 180 * S });
                 etherLine(pts);
             }
             ctx.fillStyle = '#8cbfba';
             const r = clamp(net.z * S / 480, coarsePointer ? 0.35 : 0.6, 1.9);
+            const d = r * 2;
+            const landBuckets = [[], [], []];
             if (useWasm && t.land.length > 0) {
                 const n = t.land.length;
                 new Float32Array(wasm.memory.buffer, wasm.ptr_ether_in_xy(), n * 2).set(t.landXY);
                 new Uint8Array(wasm.memory.buffer, wasm.ptr_ether_in_orb(), n).fill(0);
                 const out = etherBatchProject(n, vw, vh);
-                const rectMode = r <= 1.25;
-                const d = r * 2;
                 for (let i = 0; i < n; i++) {
                     const o = i * 4, vis = out[o + 2];
                     if (vis < 0.04) continue;
-                    const qx = out[o], qy = out[o + 1], depth = out[o + 3];
-                    ctx.globalAlpha = earth * vis * (0.32 + (depth > 0 ? depth : 0) * 0.34);
-                    if (rectMode) ctx.fillRect(qx - r, qy - r, d, d);
-                    else { ctx.beginPath(); ctx.arc(qx, qy, r, 0, Math.PI * 2); ctx.fill(); }
+                    const qx = out[o], qy = out[o + 1];
+                    if (qx < -4 || qx > vw + 4 || qy < -4 || qy > vh + 4) continue;
+                    const a = vis * (0.32 + (out[o + 3] > 0 ? out[o + 3] : 0) * 0.34);
+                    landBuckets[a < 0.25 ? 0 : a < 0.45 ? 1 : 2].push(qx - r, qy - r);
                 }
             } else {
-                ctx.globalAlpha = earth * 0.48;
                 for (const p of t.land) {
                     const q = etherScreen(p.x, p.y);
-                    if (q.visibility < 0.04) continue;
-                    ctx.globalAlpha = earth * q.visibility * (0.32 + Math.max(0, q.depth || 0) * 0.34);
-                    ctx.beginPath();
-                    ctx.arc(q.x, q.y, r, 0, Math.PI * 2);
-                    ctx.fill();
+                    if (q.visibility < 0.04 || q.x < -4 || q.x > vw + 4 || q.y < -4 || q.y > vh + 4) continue;
+                    const a = q.visibility * (0.32 + Math.max(0, q.depth || 0) * 0.34);
+                    landBuckets[a < 0.25 ? 0 : a < 0.45 ? 1 : 2].push(q.x - r, q.y - r);
                 }
             }
+            const alphas = [0.22, 0.40, 0.58];
+            for (let b = 0; b < 3; b++) {
+                const pts = landBuckets[b];
+                if (!pts.length) continue;
+                ctx.globalAlpha = earth * alphas[b];
+                for (let k = 0; k < pts.length; k += 2) ctx.fillRect(pts[k], pts[k + 1], d, d);
+            }
         }
-        // Connections are sampled curves so they bend with the map, too.
-        // Geography favours local links; semantic space reveals category wiring.
-        ctx.lineWidth = 0.65;
-        for (const e of t.edges) {
-            const a = t.leaves[e.i], b = t.leaves[e.j];
-            if (m < 0.5 && (!a.cam.ll || !b.cam.ll)) continue;
-            const distant = Math.hypot(a.geo.x - b.geo.x, a.geo.y - b.geo.y) > S * 0.2;
-            if (distant && m < 0.01 && !e.axon) continue;
-            ctx.globalAlpha = (distant ? 0.025 + m * 0.11 : 0.16) * net.grow;
-            ctx.strokeStyle = e.color;
-            const pts = [];
-            for (let k = 0; k < e.pts.length; k += 2) pts.push({ x: e.pts[k], y: e.pts[k + 1] });
-            etherLine(pts);
-        }
-        const grown = etherGrown();
-        const starR = clamp(net.z * 2, coarsePointer ? 0.65 : 1.2, 3);
-        const filtering = net.filter && net.filter !== 'all';
-        if (useWasm && t.leaves.length > 0) {
-            const n = t.leaves.length;
-            const inXY = new Float32Array(wasm.memory.buffer, wasm.ptr_ether_in_xy(), n * 2);
-            const inOrb = new Uint8Array(wasm.memory.buffer, wasm.ptr_ether_in_orb(), n);
-            for (let i = 0; i < n; i++) {
+        // Project all leaves once (WASM batch) so both edges and stars reuse projected coords.
+        const nLeaves = t.leaves.length;
+        let leafOut;
+        if (useWasm && nLeaves > 0) {
+            const inXY = new Float32Array(wasm.memory.buffer, wasm.ptr_ether_in_xy(), nLeaves * 2);
+            const inOrb = new Uint8Array(wasm.memory.buffer, wasm.ptr_ether_in_orb(), nLeaves);
+            for (let i = 0; i < nLeaves; i++) {
                 const l = t.leaves[i];
                 inXY[i * 2] = l.x;
                 inXY[i * 2 + 1] = l.y;
                 inOrb[i] = l.cam.ll ? 0 : 1;
             }
-            const out = etherBatchProject(n, vw, vh);
-            for (let i = 0; i < n; i++) {
-                const l = t.leaves[i];
-                if (l.r > grown) continue;
-                const o = i * 4, vis = out[o + 2];
-                if (vis < 0.04) continue;
-                const hit = !filtering || l.cat === net.filter;
-                const alphaMul = hit ? 1 : 0.14;
-                const rMul = filtering && hit ? 1.25 : 1;
-                const q = { x: out[o], y: out[o + 1], visibility: vis };
-                ctx.fillStyle = l.color;
-                for (const p of etherCopies(q, starR * 4.5 * rMul)) {
-                    ctx.globalAlpha = 0.055 * vis * alphaMul;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5 * rMul, 0, Math.PI * 2); ctx.fill();
-                    ctx.globalAlpha = 0.8 * vis * alphaMul;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * rMul, 0, Math.PI * 2); ctx.fill();
-                }
-            }
+            leafOut = etherBatchProject(nLeaves, vw, vh);
         } else {
-            for (const l of t.leaves) {
-                if (l.r > grown) continue;
-                const q = etherNode(l);
-                if (q.visibility < 0.04) continue;
-                const hit = !filtering || l.cat === net.filter;
-                const alphaMul = hit ? 1 : 0.14;
-                const rMul = filtering && hit ? 1.25 : 1;
-                ctx.fillStyle = l.color;
-                for (const p of etherCopies(q, starR * 4.5 * rMul)) {
-                    ctx.globalAlpha = 0.055 * q.visibility * alphaMul;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * 4.5 * rMul, 0, Math.PI * 2); ctx.fill();
-                    ctx.globalAlpha = 0.8 * q.visibility * alphaMul;
-                    ctx.beginPath(); ctx.arc(p.x, p.y, starR * rMul, 0, Math.PI * 2); ctx.fill();
-                }
+            leafOut = new Float32Array(nLeaves * 4);
+            for (let i = 0; i < nLeaves; i++) {
+                const q = etherNode(t.leaves[i]), o = i * 4;
+                leafOut[o] = q.x; leafOut[o + 1] = q.y; leafOut[o + 2] = q.visibility; leafOut[o + 3] = q.depth || 0;
             }
+        }
+        // Connections: cull hidden back-hemisphere edges in O(1) and batch by color.
+        const filtering = net.filter && net.filter !== 'all';
+        const edgeBuckets = new Map();
+        const distantBuckets = new Map();
+        const wrapSem = net.blend > 0.999;
+        for (const e of t.edges) {
+            const a = t.leaves[e.i], b = t.leaves[e.j];
+            if (m < 0.5 && (!a.cam.ll || !b.cam.ll)) continue;
+            const oa = e.i * 4, ob = e.j * 4;
+            const va = leafOut[oa + 2], vb = leafOut[ob + 2];
+            if (va < 0.08 && vb < 0.08) continue;
+            const distant = Math.hypot(a.geo.x - b.geo.x, a.geo.y - b.geo.y) > S * 0.2;
+            if (distant && m < 0.01 && !e.axon) continue;
+            const ax = leafOut[oa], ay = leafOut[oa + 1], bx = leafOut[ob], by = leafOut[ob + 1];
+            if ((ax < -60 && bx < -60) || (ax > vw + 60 && bx > vw + 60) || (ay < -60 && by < -60) || (ay > vh + 60 && by > vh + 60)) continue;
+            const map = distant ? distantBuckets : edgeBuckets;
+            let list = map.get(e.color);
+            if (!list) { list = []; map.set(e.color, list); }
+            list.push(e);
+        }
+        const drawEdgeMap = (map, alpha) => {
+            if (!map.size || alpha < 0.004) return;
+            ctx.lineWidth = 0.65;
+            ctx.globalAlpha = alpha;
+            for (const [color, edges] of map) {
+                ctx.strokeStyle = color;
+                ctx.beginPath();
+                for (const e of edges) {
+                    const oa = e.i * 4, ob = e.j * 4;
+                    const ax = leafOut[oa], ay = leafOut[oa + 1], va = leafOut[oa + 2];
+                    const bx = leafOut[ob], by = leafOut[ob + 1], vb = leafOut[ob + 2];
+                    if (va >= 0.08 && vb >= 0.08 && Math.abs(ax - bx) + Math.abs(ay - by) < 110 && !wrapSem) {
+                        ctx.moveTo(ax, ay);
+                        ctx.lineTo(bx, by);
+                    } else {
+                        let prev = null;
+                        for (let k = 0; k < e.pts.length; k += 2) {
+                            const q = etherScreen(e.pts[k], e.pts[k + 1]);
+                            if (q.visibility < 0.08) { prev = null; continue; }
+                            if (!prev) ctx.moveTo(q.x, q.y);
+                            else etherSegment(prev, q);
+                            prev = q;
+                        }
+                    }
+                }
+                ctx.stroke();
+            }
+        };
+        const edgeFade = filtering ? 0.35 : 1;
+        drawEdgeMap(distantBuckets, (0.025 + m * 0.11) * net.grow * edgeFade);
+        drawEdgeMap(edgeBuckets, 0.16 * net.grow * edgeFade);
+
+        // Stars: pre-baked soft glow sprites + color-batched crisp cores.
+        const grown = etherGrown();
+        const starR = clamp(net.z * 2, coarsePointer ? 0.65 : 1.2, 3);
+        const coreBuckets = new Map();
+        for (let i = 0; i < nLeaves; i++) {
+            const l = t.leaves[i];
+            if (l.r > grown) continue;
+            const o = i * 4, vis = leafOut[o + 2];
+            if (vis < 0.04) continue;
+            const qx = leafOut[o], qy = leafOut[o + 1];
+            const hit = !filtering || l.cat === net.filter;
+            const alphaMul = hit ? 1 : 0.14;
+            const rMul = filtering && hit ? 1.25 : 1;
+            const haloR = starR * 4.5 * rMul;
+            const q = { x: qx, y: qy, visibility: vis };
+            const glow = vis > 0.2 && alphaMul > 0.2 ? getEtherGlowSprite(l.color) : null;
+            for (const p of etherCopies(q, haloR)) {
+                if (p.x < -haloR || p.x > vw + haloR || p.y < -haloR || p.y > vh + haloR) continue;
+                if (glow) {
+                    ctx.globalAlpha = 0.22 * vis * alphaMul;
+                    ctx.drawImage(glow, p.x - haloR, p.y - haloR, haloR * 2, haloR * 2);
+                }
+                const keyC = hit ? l.color : '#5b7780';
+                let bucket = coreBuckets.get(keyC);
+                if (!bucket) { bucket = []; coreBuckets.set(keyC, bucket); }
+                bucket.push(p.x, p.y, starR * rMul);
+            }
+        }
+        for (const [color, list] of coreBuckets) {
+            ctx.fillStyle = color;
+            ctx.globalAlpha = color === '#5b7780' ? 0.16 : 0.85;
+            ctx.beginPath();
+            for (let k = 0; k < list.length; k += 3) {
+                const px = list[k], py = list[k + 1], pr = list[k + 2];
+                ctx.moveTo(px + pr, py);
+                ctx.arc(px, py, pr, 0, Math.PI * 2);
+            }
+            ctx.fill();
         }
         ctx.globalAlpha = 1;
         ctx.textAlign = 'center';
@@ -8790,7 +8861,9 @@
         sizeView();
         if (!hud) buildHud();
 
-        guy = newGuy(clamp(x + window.scrollX, EDGE, W - EDGE), clamp(y + window.scrollY, HEIGHT, H), chute);
+        const sx = Number.isFinite(x) ? x : window.innerWidth / 2;
+        const sy = Number.isFinite(y) ? y : 60;
+        guy = newGuy(clamp(sx + window.scrollX, EDGE, W - EDGE), clamp(sy + window.scrollY, HEIGHT, H), chute);
         bullets = [];
         rockets = [];
         nades = [];
@@ -8867,7 +8940,7 @@
         releaseAll();
         cancelAnimationFrame(raf);
         if (scene !== 'site') {
-            loadScene(siteState);
+            if (siteState) loadScene(siteState);
             scene = 'site';
         }
         shell = shellState = net = null;
