@@ -1388,6 +1388,7 @@
             }
         }
         if (wasm) wasm.blast_particles(x, y, reach);
+        if (scene === 'sky') disturbSnowAutomatons(x, y, reach);
         for (const q of parts) {
             if (q.type !== DEBRIS) continue;
             const qdx = q.x - x, qdy = q.y - y, qd = Math.hypot(qdx, qdy) || 1;
@@ -4081,8 +4082,9 @@
             w.pool = clamp(w.pool + (w.raining ? 0.7 : -0.15) * dt, 0, POOL_MAX.site);
         } else if (scene === 'shell') {
             w.pool = Math.min(POOL_MAX.shell, w.pool + 0.4 * dt);
-        } else if (scene === 'sky' && w.settled) {
-            updateSnow(w, dt);
+        } else if (scene === 'sky') {
+            if (w.settled) updateSnow(w, dt);
+            updateSnowAutomatons(dt);
         }
         if (scene === 'shell') {
             if ((w.glitchT -= dt) <= 0) {
@@ -4241,6 +4243,290 @@
         }
     }
 
+    // --------------------------------------------------------- packard snow automatons (wasm)
+    // Curated variations of Packard's 1984 hexagonal cellular automaton: classic {1}
+    // with its 2^k - 1 hexagonal closures, Gravner-Griffeath lacy rules, hollow 6-fold
+    // ring seeds, and multi-stage Nakaya atmospheric-strata rule switchers. Each
+    // crystal grows, shimmers kaleidoscopically, and sublimates in Rust/WASM.
+    const PACKARD_PRESETS = [
+        { name: '1',      ruleA: 0b0000010, ruleB: 0b0000010, sw: 255, span: 0,  seed: 0 },
+        { name: '1 3',    ruleA: 0b0001010, ruleB: 0b0001010, sw: 255, span: 0,  seed: 0 },
+        { name: '1 3 5',  ruleA: 0b0101010, ruleB: 0b0101010, sw: 255, span: 0,  seed: 0 },
+        { name: '1 4',    ruleA: 0b0010010, ruleB: 0b0010010, sw: 255, span: 0,  seed: 0 },
+        { name: '1 3 4',  ruleA: 0b0011010, ruleB: 0b0011010, sw: 255, span: 0,  seed: 0 },
+        { name: '1 5',    ruleA: 0b0100010, ruleB: 0b0100010, sw: 255, span: 0,  seed: 0 },
+        { name: '1 3 6',  ruleA: 0b1001010, ruleB: 0b1001010, sw: 255, span: 0,  seed: 0 },
+        { name: '1·ring', ruleA: 0b0000010, ruleB: 0b0000010, sw: 255, span: 0,  seed: 1 },
+        { name: '135·o',  ruleA: 0b0101010, ruleB: 0b0101010, sw: 255, span: 0,  seed: 3 },
+        { name: '1→13→1', ruleA: 0b0000010, ruleB: 0b0001010, sw: 6,   span: 5,  seed: 0 },
+        { name: '134→1',  ruleA: 0b0011010, ruleB: 0b0000010, sw: 5,   span: 20, seed: 0 },
+        { name: '135→15', ruleA: 0b0101010, ruleB: 0b0100010, sw: 7,   span: 14, seed: 2 },
+    ];
+    let snowAutomatons = null;
+    let snowThemeDark = null;
+    let snowRefreshCursor = 0;
+
+    function resetSnowAutomatons() {
+        snowAutomatons = null;
+        snowThemeDark = null;
+        snowRefreshCursor = 0;
+        if (wasm && wasm.snow_reset_all) wasm.snow_reset_all();
+    }
+
+    function markSnowAutomatonsDirty() {
+        if (!snowAutomatons) return;
+        for (const f of snowAutomatons) f.dirty = true;
+    }
+
+    function respawnSnowAutomaton(f, staggered) {
+        const isSky = f.layer === 'sky';
+        const pool = isSky ? PACKARD_PRESETS : PACKARD_PRESETS.slice(0, 11);
+        const preset = pick(pool);
+        const maxSteps = isSky ? Math.floor(rand(13, 19.99)) : Math.floor(rand(7, 11.99));
+        // On compact foreground crystals, keep seed compact so full filigree blooms cleanly
+        const seedKind = (!isSky && preset.seed >= 2) ? (Math.random() < 0.5 ? 0 : 1) : preset.seed;
+        const palette = Math.floor(Math.random() * 4);
+
+        f.preset = preset.name;
+        f.maxSteps = maxSteps;
+        f.step = 0;
+        f.stepDur = isSky ? rand(0.28, 0.44) : rand(0.22, 0.36);
+        f.stepT = 0;
+        f.holdT = 0;
+        f.holdDur = isSky ? rand(2.8, 4.6) : rand(1.2, 2.4);
+        f.dissolve = 0;
+        f.dissolving = false;
+        f.dissolveDur = isSky ? rand(1.9, 2.8) : rand(1.1, 1.7);
+        f.shimmer = rand(0, Math.PI * 2);
+        f.shimmerSpd = rand(0.85, 1.55) * (Math.random() < 0.5 ? 1 : -1);
+        f.rot = rand(0, Math.PI / 3);
+        f.rotSpd = (isSky ? rand(0.05, 0.14) : rand(0.14, 0.34)) * (Math.random() < 0.5 ? 1 : -1);
+        f.size = isSky ? rand(58, 102) : rand(19, 36);
+        f.alpha = isSky ? rand(0.50, 0.70) : rand(0.76, 0.94);
+        f.echo = isSky && Math.random() < 0.75;
+        f.vx = 0;
+        f.vy = isSky ? rand(6, 13) : rand(18, 34);
+        f.ph = rand(0, Math.PI * 2);
+        f.sway = isSky ? rand(5, 12) : rand(9, 20);
+        f.x = rand(isSky ? 36 : -10, Math.max(80, W - (isSky ? 36 : -10)));
+        f.y = staggered
+            ? (isSky ? rand(16, Math.max(120, H * 0.68)) : rand(-10, Math.max(120, H * 0.92)))
+            : (isSky ? rand(-f.size * 0.25, Math.max(40, H * 0.22)) : -rand(f.size * 0.4, f.size * 1.1));
+        f.age = 0;
+        f.dirty = true;
+        f.refreshT = 0;
+
+        wasm.snow_init(
+            f.slot,
+            maxSteps,
+            preset.ruleA,
+            preset.ruleB,
+            preset.sw,
+            preset.span,
+            palette,
+            seedKind
+        );
+
+        // On initial scene entry, pre-step each crystal to a varied stage so the sky is already blooming
+        if (staggered) {
+            const pre = Math.floor(rand(1, maxSteps + 0.99));
+            for (let k = 0; k < pre; k++) wasm.snow_step(f.slot);
+            f.step = wasm.snow_cur_step(f.slot);
+            f.stepT = rand(0, f.stepDur);
+            f.age = 1.5;
+        }
+        f.frozen = wasm.snow_frozen_count(f.slot);
+    }
+
+    function initSnowAutomatons() {
+        if (!wasm || !wasm.snow_init) return;
+        wasm.snow_reset_all();
+        const skyCount = coarsePointer ? 4 : 7;
+        const fgCount = coarsePointer ? 7 : 15;
+        const list = [];
+        for (let i = 0; i < skyCount + fgCount; i++) {
+            const isSky = i < skyCount;
+            const dim = isSky ? 96 : 64;
+            const canvas = document.createElement('canvas');
+            canvas.width = dim;
+            canvas.height = dim;
+            const g = canvas.getContext('2d');
+            const img = g.createImageData(dim, dim);
+            const f = {
+                slot: i,
+                layer: isSky ? 'sky' : 'fg',
+                dim,
+                canvas,
+                ctx: g,
+                img,
+            };
+            respawnSnowAutomaton(f, true);
+            list.push(f);
+        }
+        snowAutomatons = list;
+        snowThemeDark = gunColors === GUN_COLORS.dark;
+        for (const f of snowAutomatons) refreshSnowSprite(f, snowThemeDark);
+    }
+
+    function refreshSnowSprite(f, dark) {
+        if (!wasm || !wasm.snow_render) return;
+        const frac = f.step > 0 && f.step <= f.maxSteps ? clamp(f.stepT / f.stepDur, 0, 1) : 1;
+        wasm.snow_render(f.slot, f.dim, dark ? 1 : 0, frac, f.dissolve, f.shimmer);
+        const bytes = f.dim * f.dim * 4;
+        const view = new Uint8ClampedArray(wasm.memory.buffer, wasm.ptr_snow_rgba(), bytes);
+        f.img.data.set(view);
+        f.ctx.putImageData(f.img, 0, 0);
+        f.dirty = false;
+        f.refreshT = 0;
+    }
+
+    function updateSnowAutomatons(dt) {
+        if (!wasm || !wasm.snow_init) return;
+        if (!snowAutomatons) {
+            initSnowAutomatons();
+            return;
+        }
+        const dark = gunColors === GUN_COLORS.dark;
+        if (snowThemeDark !== dark) {
+            snowThemeDark = dark;
+            markSnowAutomatonsDirty();
+        }
+        const w = weather.sky;
+        const n = snowAutomatons.length;
+
+        for (let i = 0; i < n; i++) {
+            const f = snowAutomatons[i];
+            f.age += dt;
+            f.shimmer += f.shimmerSpd * dt;
+            f.rot += f.rotSpd * dt;
+            f.vx *= Math.max(0, 1 - dt * 2.2);
+
+            const windScale = f.layer === 'sky' ? 0.16 : 0.48;
+            f.x += (wind * windScale + Math.sin(clock * (f.layer === 'sky' ? 0.55 : 1.15) + f.ph) * f.sway + f.vx) * dt;
+            f.y += f.vy * dt;
+
+            const pad = f.size * 0.65 + 16;
+            if (f.x < -pad) f.x += W + pad * 2;
+            else if (f.x > W + pad) f.x -= W + pad * 2;
+
+            // Advance Packard cellular automaton generation-by-generation
+            if (!f.dissolving) {
+                if (f.step < f.maxSteps) {
+                    f.stepT += dt;
+                    if (f.stepT >= f.stepDur) {
+                        f.stepT -= f.stepDur;
+                        const cnt = wasm.snow_step(f.slot);
+                        f.step = wasm.snow_cur_step(f.slot);
+                        if (cnt > 0) f.frozen = cnt;
+                        else f.step = f.maxSteps;
+                        f.dirty = true;
+                    }
+                } else {
+                    f.stepT = f.stepDur;
+                    f.holdT += dt;
+                    if (f.holdT >= f.holdDur) f.dissolving = true;
+                }
+                // Begin graceful sublimation near lower margin (or if a sky crystal drifts low)
+                const lowEdge = f.layer === 'sky' ? H * 0.78 : H - 56;
+                if (f.y > lowEdge) f.dissolving = true;
+                // Foreground mid-sized crystals occasionally brush solid letters and dissolve into settled snow
+                if (f.layer === 'fg' && f.size < 25 && f.step >= 3 && solidAt(Math.floor(f.x), Math.floor(f.y + f.size * 0.25))) {
+                    if (w && w.settled) {
+                        settleFlake(w, f.x - 2, f.y);
+                        settleFlake(w, f.x + 2, f.y);
+                    }
+                    f.dissolving = true;
+                    f.dissolveDur = Math.min(f.dissolveDur, 0.45);
+                }
+            } else {
+                f.dissolve += dt / f.dissolveDur;
+                if (f.dissolve >= 1 || f.y > H + f.size) {
+                    respawnSnowAutomaton(f, false);
+                    refreshSnowSprite(f, dark);
+                    continue;
+                }
+            }
+
+            f.refreshT += dt;
+            // Smooth ~24Hz blooming/sublimation refresh, ~12Hz gentle shimmer refresh
+            const interval = (f.step < f.maxSteps || f.dissolving) ? 0.042 : 0.085;
+            if (f.refreshT >= interval) f.dirty = true;
+        }
+
+        // Budget sprite rasterizations per frame so frame times stay tiny even on phones
+        const maxRefreshes = coarsePointer ? 4 : 8;
+        let done = 0;
+        for (let k = 0; k < n && done < maxRefreshes; k++) {
+            const idx = (snowRefreshCursor + k) % n;
+            const f = snowAutomatons[idx];
+            if (f.dirty) {
+                refreshSnowSprite(f, dark);
+                done++;
+            }
+        }
+        snowRefreshCursor = (snowRefreshCursor + Math.max(1, done)) % Math.max(1, n);
+    }
+
+    function disturbSnowAutomatons(bx, by, reach) {
+        if (!snowAutomatons) return;
+        const dark = gunColors === GUN_COLORS.dark;
+        for (const f of snowAutomatons) {
+            const dx = f.x - bx, dy = f.y - by, d = Math.hypot(dx, dy) || 1;
+            if (d >= reach * 1.45) continue;
+            const force = 1 - d / (reach * 1.45);
+            if (f.layer === 'fg' && d < reach * 0.55) {
+                // Direct blast shatters a foreground crystal into 6-fold icy motes
+                const col = dark ? '#d8f1ff' : '#ffffff';
+                for (let k = 0; k < 6; k++) {
+                    const ang = f.rot + (k * Math.PI) / 3;
+                    emitPart(SPARK, f.x + Math.cos(ang) * 4, f.y + Math.sin(ang) * 4,
+                        Math.cos(ang) * rand(45, 110) + dx / d * 70,
+                        Math.sin(ang) * rand(45, 110) + dy / d * 70 - 20,
+                        rand(0.18, 0.35), 0.35, 1.8, 0, 0, col);
+                }
+                respawnSnowAutomaton(f, false);
+                refreshSnowSprite(f, dark);
+            } else {
+                const gust = (f.layer === 'sky' ? 65 : 190) * force;
+                f.vx += (dx / d) * gust;
+                f.rotSpd = clamp(f.rotSpd + (dx >= 0 ? 1 : -1) * force * 0.6, -1.2, 1.2);
+            }
+        }
+    }
+
+    function drawSnowAutomatons(layer, ox, oy) {
+        if (!snowAutomatons || !snowAutomatons.length) return;
+        const dark = gunColors === GUN_COLORS.dark;
+        for (const f of snowAutomatons) {
+            if (f.layer !== layer) continue;
+            const fadeIn = clamp(f.age / 0.65, 0, 1);
+            const alpha = f.alpha * fadeIn * (1 - f.dissolve * 0.65);
+            if (alpha <= 0.01) continue;
+
+            const x = f.x + ox, y = f.y + oy;
+            const half = f.size * 0.5;
+            ctx.save();
+            ctx.translate(x, y);
+
+            // Whisper-soft 30° rotated 12-fold kaleidoscopic ice-halo echo on mature sky automatons
+            if (f.echo && f.step >= 5) {
+                const echoBlend = clamp((f.step - 4) / 6, 0, 1) * (1 - f.dissolve);
+                ctx.rotate(f.rot + Math.PI / 6);
+                ctx.globalAlpha = alpha * (dark ? 0.24 : 0.19) * echoBlend;
+                const eh = half * 1.055;
+                ctx.drawImage(f.canvas, -eh, -eh, eh * 2, eh * 2);
+                ctx.rotate(-Math.PI / 6);
+            } else {
+                ctx.rotate(f.rot);
+            }
+
+            ctx.globalAlpha = alpha;
+            ctx.drawImage(f.canvas, -half, -half, f.size, f.size);
+            ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+    }
+
     // In the water (or the data) he floats and swims
     function submerged() {
         const w = weather[scene];
@@ -4262,6 +4548,7 @@
         } else if (scene === 'sky') {
             // settled snow: little white heaps with a bluish shadow under
             const dark = gunColors === GUN_COLORS.dark;
+            const hasAuto = !!(snowAutomatons && snowAutomatons.length);
             for (const f of w.settled || []) {
                 ctx.globalAlpha = Math.min(1, f.life / 3);
                 ctx.fillStyle = dark ? '#8fa3bd' : '#b3c4d8';
@@ -4269,22 +4556,22 @@
                 ctx.fillStyle = '#ffffff';
                 ctx.fillRect(f.x - 1, f.y - 1, 3, 1);
             }
-            // falling: far flakes small and faint, near ones big crosses (with a soft
-            // dark edge so they show against the page too)
+            // fine atmospheric flurries (when WASM Packard automatons are active, keep background
+            // flakes delicate so the geometric hexagonal crystals take center stage)
             for (const d of w.drops) {
                 const x = Math.round(d.x), y = Math.round(d.y);
                 if (d.z < 1) {
-                    ctx.globalAlpha = 0.75;
+                    ctx.globalAlpha = hasAuto ? 0.58 : 0.75;
                     ctx.fillStyle = '#ffffff';
                     ctx.fillRect(x, y, 1.5, 1.5);
                 } else if (d.z === 1) {
-                    ctx.globalAlpha = 0.6;
+                    ctx.globalAlpha = hasAuto ? 0.42 : 0.6;
                     ctx.fillStyle = dark ? '#5f7390' : '#8ea2b8';
-                    ctx.fillRect(x - 1, y - 1, 4, 4);
-                    ctx.globalAlpha = 1;
+                    ctx.fillRect(x - 1, y - 1, 3, 3);
+                    ctx.globalAlpha = hasAuto ? 0.8 : 1;
                     ctx.fillStyle = '#ffffff';
                     ctx.fillRect(x, y, 2, 2);
-                } else {
+                } else if (!hasAuto) {
                     ctx.globalAlpha = 0.5;
                     ctx.fillStyle = dark ? '#5f7390' : '#8ea2b8';
                     ctx.fillRect(x - 2, y - 1, 5, 3);
@@ -4293,9 +4580,14 @@
                     ctx.fillStyle = '#ffffff';
                     ctx.fillRect(x - 1, y, 3, 1);
                     ctx.fillRect(x, y - 1, 1, 3);
+                } else {
+                    ctx.globalAlpha = 0.72;
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(x, y, 2, 2);
                 }
             }
             ctx.globalAlpha = 1;
+            drawSnowAutomatons('fg', 0, 0);
         } else {
             ctx.fillStyle = 'rgba(160,255,240,0.5)';
             for (const m of w.motes || []) ctx.fillRect(m.x, m.y, 2, 2);
@@ -8128,6 +8420,7 @@
         if (backdrop) ctx.drawImage(backdrop, ox, oy);
         if (scene === 'net') drawTunnel();
         drawClouds();
+        if (scene === 'sky') drawSnowAutomatons('sky', ox, oy);
         const x0 = clamp(Math.floor(scrollX), 0, W), y0 = clamp(Math.floor(scrollY), 0, H);
         const w = Math.min(W - x0, Math.ceil(vw) + 1), h = Math.min(H - y0, Math.ceil(vh) + 1);
         if (scene !== 'net' && w > 0 && h > 0) ctx.drawImage(worldCanvas, x0, y0, w, h, x0 - scrollX + ox, y0 - scrollY + oy, w, h);
@@ -8905,6 +9198,7 @@
         robotsEvil = factoryDown = false;
         portalArmed = true;
         weather = {};
+        resetSnowAutomatons();
         shell = shellState = net = null;
         closeStream();
         endBirth();
@@ -9293,6 +9587,7 @@
         readPalette();
         repaint();
         buildSkyBackdrop();
+        markSnowAutomatonsDirty();
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
     // The fly on the page: squashed for good once it's been killed in here
@@ -9306,10 +9601,11 @@
     window.destroyGame = {
         start,
         stop: holster,
+        enterSky: () => { if (active && scene !== 'sky') enterSky('portal'); },
         enterEther: () => { if (active) enterNet(); },
         get wasmActive() { return !!wasm; },
         // for poking at from the console
         get pickups() { return pickups.map(p => ({ x: Math.round(p.x), y: Math.round(p.y), w: p.w })); },
-        get state() { return active ? { wasm: !!wasm, guy: { ...guy }, weapon: WEAPONS[weapon].name, W, H, solidTotal, solidRemoved, chunks: chunks.length, particles: parts.length + (wasm ? wasm.parts_len() : 0), bots: bots.map(o => ({ x: o.x, y: o.y, hp: o.hp })), flies: flies.map(f => ({ x: f.x, y: f.y })), dirtyTiles: dirtyTiles.size, scrapped, swatted, deaths, fly: { alive: bigFly.alive, hp: bigFly.hp, max: bigFly.max, stage: bigFly.stage }, keeper: keeper && { x: keeper.x, y: keeper.y, hp: keeper.hp, dying: keeper.dying }, stack: stack ? stack.members.length : 0, modes: bots.map(o => o.mode), scene, evil: robotsEvil, portal, lines: sky ? sky.lines.map(l => ({ alive: l.alive, health: +l.health.toFixed(2) })) : null, lasers: lasers.length, globs: globs.length, jetpack: hasJetpack, weather: weather[scene] && { pool: +weather[scene].pool.toFixed(1), raining: weather[scene].raining, drops: weather[scene].drops.length }, cells: shell && shell.cells.length, residues: shell && shell.residues } : null; },
+        get state() { return active ? { wasm: !!wasm, guy: { ...guy }, weapon: WEAPONS[weapon].name, W, H, solidTotal, solidRemoved, chunks: chunks.length, particles: parts.length + (wasm ? wasm.parts_len() : 0), bots: bots.map(o => ({ x: o.x, y: o.y, hp: o.hp })), flies: flies.map(f => ({ x: f.x, y: f.y })), dirtyTiles: dirtyTiles.size, scrapped, swatted, deaths, fly: { alive: bigFly.alive, hp: bigFly.hp, max: bigFly.max, stage: bigFly.stage }, keeper: keeper && { x: keeper.x, y: keeper.y, hp: keeper.hp, dying: keeper.dying }, stack: stack ? stack.members.length : 0, modes: bots.map(o => o.mode), scene, evil: robotsEvil, portal, lines: sky ? sky.lines.map(l => ({ alive: l.alive, health: +l.health.toFixed(2) })) : null, lasers: lasers.length, globs: globs.length, jetpack: hasJetpack, weather: weather[scene] && { pool: +weather[scene].pool.toFixed(1), raining: weather[scene].raining, drops: weather[scene].drops.length }, snowAutomatons: snowAutomatons && { count: snowAutomatons.length, sky: snowAutomatons.filter(f => f.layer === 'sky').length, fg: snowAutomatons.filter(f => f.layer === 'fg').length, totalFrozen: snowAutomatons.reduce((a, f) => a + (f.frozen || 0), 0), presets: [...new Set(snowAutomatons.map(f => f.preset))] }, cells: shell && shell.cells.length, residues: shell && shell.residues } : null; },
     };
 })();

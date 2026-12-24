@@ -1,5 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
+mod packard;
+
 use std::f32::consts::PI;
 
 const SOLID: u8 = 96;
